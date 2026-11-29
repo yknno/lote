@@ -31,6 +31,20 @@ pub fn login_page_with_return_to(
   return_to: Option(String),
   status: Int,
 ) -> wisp.Response {
+  login_page_with_login_id(methods, error, csrf_token, return_to, None, status)
+}
+
+/// Like `login_page_with_return_to`, but pre-fills the Login ID field so a
+/// failed attempt does not force the user to retype it. The password is never
+/// echoed back.
+pub fn login_page_with_login_id(
+  methods: List(Method),
+  error: Option(String),
+  csrf_token: String,
+  return_to: Option(String),
+  login_id: Option(String),
+  status: Int,
+) -> wisp.Response {
   let error_el = case error {
     Some(msg) ->
       html.p(
@@ -50,7 +64,7 @@ pub fn login_page_with_return_to(
         html.text("No login methods enabled."),
       ]),
     ]
-    _ -> list.map(methods, method_section(_, csrf_token, return_to))
+    _ -> list.map(methods, method_section(_, csrf_token, return_to, login_id))
   }
 
   let doc =
@@ -114,6 +128,7 @@ fn method_section(
   method: Method,
   csrf_token: String,
   return_to: Option(String),
+  login_id: Option(String),
 ) -> element.Element(Nil) {
   let return_to_input = case return_to {
     Some(path) ->
@@ -152,6 +167,13 @@ fn method_section(
               attribute.id("login_id"),
               attribute.type_("text"),
               attribute.name("login_id"),
+              attribute.attribute("autocomplete", "username"),
+              attribute.attribute("autocapitalize", "none"),
+              attribute.attribute("spellcheck", "false"),
+              case login_id {
+                Some(value) -> attribute.value(value)
+                None -> attribute.none()
+              },
               attribute.required(True),
               attribute.class(
                 "w-full border border-neutral-300 px-2.5 py-1.5 text-sm text-neutral-950 focus:border-neutral-950 focus:outline-none",
@@ -170,6 +192,7 @@ fn method_section(
               attribute.id("password"),
               attribute.type_("password"),
               attribute.name("password"),
+              attribute.attribute("autocomplete", "current-password"),
               attribute.required(True),
               attribute.class(
                 "w-full border border-neutral-300 px-2.5 py-1.5 text-sm text-neutral-950 focus:border-neutral-950 focus:outline-none",
