@@ -58,3 +58,10 @@ pub fn seed_user_is_idempotent_by_login_id_regardless_of_password_test() {
     password.authenticate(tx, "seed_identity_user", "initialpass123")
   assert auth_user.name == "Seed Identity"
 }
+
+pub fn seed_refuses_https_issuer_and_allows_local_http_test() {
+  assert seed.check_seed_allowed("http://localhost:8080") == Ok(Nil)
+  assert seed.check_seed_allowed("http://127.0.0.1:8080") == Ok(Nil)
+  let assert Error(_) = seed.check_seed_allowed("https://lote.example")
+  let assert Error(_) = seed.check_seed_allowed("HTTPS://lote.example/app")
+}

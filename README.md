@@ -31,7 +31,7 @@ DATABASE_URL=postgres://postgres:postgres@localhost:5432/lote \
 
 ### 3. Seed Development Users
 
-`alice` / `bob`（パスワード: `password1234`）を作成します（冪等）。
+`alice` / `bob`（パスワード: `password1234`）を作成します（冪等）。`ISSUER_URL` が `https://` の場合は本番とみなして実行を拒否します。
 
 ```sh
 mise exec -- gleam run -m lote/seed
