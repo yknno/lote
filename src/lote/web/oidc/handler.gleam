@@ -315,8 +315,8 @@ fn handle_introspect(
           json.object([#("active", json.bool(False))])
           |> json.to_string
           |> wisp.json_response(200)
-        Ok(token.Active(principal:, exp:, iat:)) ->
-          json.object([
+        Ok(token.Active(principal:, exp:, iat:, token_type:)) -> {
+          let base_fields = [
             #("active", json.bool(True)),
             #(
               "scope",
@@ -328,10 +328,16 @@ fn handle_introspect(
             #("iss", json.string(oidc_ctx.issuer)),
             #("exp", json.int(exp)),
             #("iat", json.int(iat)),
-            #("token_type", json.string("Bearer")),
-          ])
+          ]
+          let fields = case token_type {
+            Some(tt) ->
+              list.append(base_fields, [#("token_type", json.string(tt))])
+            None -> base_fields
+          }
+          json.object(fields)
           |> json.to_string
           |> wisp.json_response(200)
+        }
       }
   }
 }

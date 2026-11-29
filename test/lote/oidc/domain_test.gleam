@@ -728,10 +728,11 @@ pub fn token_revocation_introspection_and_cleanup_actor_test() {
     )
 
   // Introspection by owning client returns Active with exp > iat
-  let assert Ok(token.Active(principal:, exp:, iat:)) =
+  let assert Ok(token.Active(principal:, exp:, iat:, token_type:)) =
     token.introspect_raw_token(tx, bot1.client, t1.access_token)
   assert principal.client_id == bot1.client.client_id
   assert exp > iat
+  assert token_type == Some("Bearer")
 
   // Introspection by a DIFFERENT client returns Inactive (cross-client isolation)
   assert token.introspect_raw_token(tx, bot2.client, t1.access_token)
@@ -875,9 +876,11 @@ pub fn offline_token_introspection_revocation_and_client_delete_grants_test() {
   let assert Some(rt1) = issued1.refresh_token
 
   // Refresh token introspects as Active while unused
-  let assert Ok(token.Active(principal: rt_principal, ..)) =
+  let assert Ok(token.Active(principal: rt_principal, token_type: rt_type, ..)) =
     token.introspect_raw_token(tx, app, rt1)
   assert rt_principal.grant_public_id == grant1_pub
+  // Refresh tokens are not access tokens, so no RFC 6749 token_type is reported
+  assert rt_type == None
 
   // Revoking access_token on an offline_access grant deletes the access_token
   // while keeping the refresh_token active on the grant
