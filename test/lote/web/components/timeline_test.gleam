@@ -1129,3 +1129,33 @@ pub fn initial_load_failure_shows_error_instead_of_empty_timeline_test() {
   assert string.contains(html, "role=\"alert\"")
   assert string.contains(html, timeline.initial_load_error_message)
 }
+
+pub fn reload_failure_after_deleting_last_visible_post_shows_error_test() {
+  use tx <- test_helper.with_db
+
+  let assert Ok(alice) = user.create(tx, "ReloadFailAlice")
+  let assert Ok(post_pubsub) = pubsub.start()
+  let #(model0, _) =
+    timeline.init(timeline.Flags(
+      db: tx,
+      pubsub: post_pubsub,
+      rate_limiter: rate_limit.disabled(),
+      user: Some(alice),
+      csrf_token: "test-csrf-token",
+    ))
+
+  // One visible post with older pages still available on the server.
+  let assert Ok(row) = post_repo.create(tx, alice.id, "last visible post")
+  let visible = to_timeline_post(row, alice)
+  let model1 = timeline.Model(..model0, posts: [visible], has_more: True)
+
+  // Make the reload query fail by aborting the surrounding transaction.
+  let assert Error(_) =
+    pog.query("SELECT 1 / 0")
+    |> pog.execute(tx)
+
+  let model2 = step(model1, timeline.PostDeleted(visible.id))
+  assert model2.posts == []
+  assert model2.timeline_error == Some(timeline.initial_load_error_message)
+  assert string.contains(render_html(model2), "role=\"alert\"")
+}
