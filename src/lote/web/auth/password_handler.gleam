@@ -1,3 +1,4 @@
+import gleam/bit_array
 import gleam/http
 import gleam/http/response
 import gleam/int
@@ -49,6 +50,16 @@ fn handle_login(
     |> return_to.sanitize
   let login_id = list.key_find(form.values, "login_id")
   let pass = list.key_find(form.values, "password")
+  // Echo the submitted Login ID back on failure (never the password), but only
+  // when it is within the accepted length so oversized input is not reflected.
+  let echoed_login_id = case login_id {
+    Ok(raw) ->
+      case bit_array.byte_size(<<raw:utf8>>) <= password.max_login_id_bytes {
+        True -> Some(raw)
+        False -> None
+      }
+    Error(_) -> None
+  }
 
   case login_id, pass {
     Ok(login_id), Ok(pass) -> {
@@ -63,14 +74,16 @@ fn handle_login(
                 auth_ctx,
                 csrf_token,
                 safe_return_to,
+                echoed_login_id,
                 retry_after_seconds,
               )
             rate_limit.Allowed(_) ->
-              view.login_page_with_return_to(
+              view.login_page_with_login_id(
                 auth_ctx.methods,
                 Some("ID またはパスワードが正しくありません"),
                 csrf_token,
                 safe_return_to,
+                echoed_login_id,
                 200,
               )
           }
@@ -85,6 +98,7 @@ fn handle_login(
                 auth_ctx,
                 csrf_token,
                 safe_return_to,
+                echoed_login_id,
                 retry_after_seconds,
               )
             rate_limit.Allowed(_) ->
@@ -122,11 +136,12 @@ fn handle_login(
                   }
                 }
                 Error(password.InvalidCredentials) ->
-                  view.login_page_with_return_to(
+                  view.login_page_with_login_id(
                     auth_ctx.methods,
                     Some("ID またはパスワードが正しくありません"),
                     csrf_token,
                     safe_return_to,
+                    echoed_login_id,
                     200,
                   )
                 Error(_) -> wisp.internal_server_error()
@@ -136,11 +151,12 @@ fn handle_login(
       }
     }
     _, _ ->
-      view.login_page_with_return_to(
+      view.login_page_with_login_id(
         auth_ctx.methods,
         Some("入力が不足しています"),
         csrf_token,
         safe_return_to,
+        echoed_login_id,
         200,
       )
   }
@@ -163,13 +179,15 @@ fn too_many_requests_login(
   auth_ctx: Auth,
   csrf_token: String,
   return_to: Option(String),
+  login_id: Option(String),
   retry_after_seconds: Int,
 ) -> wisp.Response {
-  view.login_page_with_return_to(
+  view.login_page_with_login_id(
     auth_ctx.methods,
     Some("ログイン試行回数が上限に達しました。しばらく待ってから再度お試しください。"),
     csrf_token,
     return_to,
+    login_id,
     429,
   )
   |> response.set_header("retry-after", int.to_string(retry_after_seconds))

@@ -276,6 +276,29 @@ pub fn failed_login_preserves_csrf_token_and_issues_no_session_test() {
   let bad_pass_body = simulate.read_body(bad_pass_resp)
   assert string.contains(bad_pass_body, "ID またはパスワードが正しくありません")
   assert extract_form_csrf_token(bad_pass_body) == csrf_token
+  // The Login ID is pre-filled (never the password) and fields carry
+  // autocomplete hints for password managers
+  let login_id_tag = find_tag_containing(bad_pass_body, "name=\"login_id\"")
+  assert string.contains(login_id_tag, "value=\"fail_login_user\"")
+  assert string.contains(login_id_tag, "autocomplete=\"username\"")
+  let password_tag = find_tag_containing(bad_pass_body, "name=\"password\"")
+  assert string.contains(password_tag, "autocomplete=\"current-password\"")
+  assert !string.contains(password_tag, "value=")
+  assert !string.contains(bad_pass_body, "wrongpass")
+
+  // An oversized Login ID is not reflected back
+  let huge_id = string.repeat("a", 300)
+  let huge_id_resp =
+    simulate.browser_request(http.Post, "/auth/password/login")
+    |> simulate.session(page_req, page_resp)
+    |> simulate.form_body([
+      #(csrf.form_field_name, csrf_token),
+      #("login_id", huge_id),
+      #("password", "wrongpass"),
+    ])
+    |> router.handle_request(auth_ctx, post_pubsub)
+  assert huge_id_resp.status == 200
+  assert !string.contains(simulate.read_body(huge_id_resp), huge_id)
 
   let after_bad_pass_req =
     simulate.browser_request(http.Get, "/")
