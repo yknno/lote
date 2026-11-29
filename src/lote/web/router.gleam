@@ -222,6 +222,10 @@ fn middleware(
     })
   }
   |> ensure_header("cache-control", default_cache_control)
+  // Applied outside the static/handler split so static assets, JSON API
+  // responses (which echo user-authored post bodies) and rescued crashes all
+  // opt out of MIME sniffing.
+  |> ensure_header("x-content-type-options", "nosniff")
 }
 
 fn apply_origin_or_strip_cookies(

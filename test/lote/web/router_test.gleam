@@ -641,6 +641,28 @@ pub fn dynamic_and_error_routes_return_no_store_cache_control_test() {
     |> router.handle_request(auth_ctx, post_pubsub)
   assert csrf_400_resp.status == 400
   assert response.get_header(csrf_400_resp, "cache-control") == Ok("no-store")
+
+  // Every response opts out of MIME sniffing, including JSON API errors
+  let api_resp =
+    simulate.request(http.Get, "/api/v1/posts")
+    |> router.handle_request(auth_ctx, post_pubsub)
+  assert api_resp.status == 401
+  list.each(
+    [
+      index_resp,
+      post_resp,
+      login_resp,
+      health_resp,
+      not_found_resp,
+      method_not_allowed_resp,
+      csrf_400_resp,
+      api_resp,
+    ],
+    fn(resp) {
+      assert response.get_header(resp, "x-content-type-options")
+        == Ok("nosniff")
+    },
+  )
 }
 
 pub fn static_assets_return_public_no_cache_with_etag_and_errors_return_no_store_test() {
@@ -699,6 +721,20 @@ pub fn static_assets_return_public_no_cache_with_etag_and_errors_return_no_store
     |> router.handle_request(auth_ctx, post_pubsub)
   assert bad_range_resp.status == 400
   assert response.get_header(bad_range_resp, "cache-control") == Ok("no-store")
+
+  list.each(
+    [
+      static_resp,
+      revalidated_resp,
+      head_resp,
+      missing_static_resp,
+      bad_range_resp,
+    ],
+    fn(resp) {
+      assert response.get_header(resp, "x-content-type-options")
+        == Ok("nosniff")
+    },
+  )
 }
 
 pub fn sessions_routes_list_and_revoke_with_csrf_ownership_and_pubsub_test() {
