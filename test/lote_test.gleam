@@ -137,6 +137,87 @@ pub fn ws_init_with_deleted_or_expired_session_unsubscribes_revocation_test() {
   close_and_wait(state, post_pubsub)
 }
 
+pub fn ws_periodic_recheck_closes_socket_when_revocation_notification_was_missed_test() {
+  use tx <- test_helper.with_db
+  let assert Ok(session_revocations) = pubsub.start()
+  let assert Ok(post_pubsub) = pubsub.start()
+  let assert Ok(created) = user.create(tx, "RecheckWsUser")
+
+  let secret = "recheck_ws_secret_key_base_0123456789abcdefghijklmnopqrstuvwx"
+  let auth_ctx =
+    Auth(
+      db: tx,
+      secret_key_base: secret,
+      methods: [Password],
+      session_revocations:,
+      rate_limiter: rate_limit.disabled(),
+    )
+
+  let login_req = simulate.browser_request(http.Post, "/auth/password/login")
+  let assert Ok(login_resp) =
+    session.create(wisp.ok(), login_req, tx, secret, created)
+  let ws_req =
+    simulate.browser_request(http.Get, "/ws")
+    |> simulate.session(login_req, login_resp)
+
+  let assert #(state, Some(_selector)) =
+    lote.ws_init(ws_req, tx, post_pubsub, auth_ctx)
+  let assert Some(sid) = state.session_id
+  let assert Some(_) = state.recheck_subject
+  let assert Some(_) = state.recheck_timer
+
+  // While the session is still active, a recheck keeps the socket open.
+  assert lote.ws_handle_message(state, mist.Custom(lote.SessionRecheck), fn(_) {
+      Nil
+    })
+    != mist.stop()
+
+  // Revoke the session in the DB WITHOUT publishing a PubSub notification
+  // (simulating a missed NOTIFY); the next recheck must close the socket.
+  let assert Ok(_) =
+    pog.query("DELETE FROM sessions WHERE id = $1")
+    |> pog.parameter(pog.text(sid))
+    |> pog.returning(decode.dynamic)
+    |> pog.execute(tx)
+  assert lote.ws_handle_message(state, mist.Custom(lote.SessionRecheck), fn(_) {
+      Nil
+    })
+    == mist.stop()
+
+  close_and_wait(state, post_pubsub)
+}
+
+pub fn ws_anonymous_connection_does_not_schedule_session_recheck_test() {
+  use tx <- test_helper.with_db
+  let assert Ok(session_revocations) = pubsub.start()
+  let assert Ok(post_pubsub) = pubsub.start()
+  let auth_ctx =
+    Auth(
+      db: tx,
+      secret_key_base: "anon_recheck_secret_key_base_0123456789abcdefghijklmnopqrst",
+      methods: [Password],
+      session_revocations:,
+      rate_limiter: rate_limit.disabled(),
+    )
+
+  let assert #(state, Some(_selector)) =
+    lote.ws_init(
+      simulate.browser_request(http.Get, "/ws"),
+      tx,
+      post_pubsub,
+      auth_ctx,
+    )
+  assert state.session_id == None
+  assert state.recheck_subject == None
+  assert state.recheck_timer == None
+  assert lote.ws_handle_message(state, mist.Custom(lote.SessionRecheck), fn(_) {
+      Nil
+    })
+    == mist.continue(state)
+
+  close_and_wait(state, post_pubsub)
+}
+
 pub fn ws_handle_message_ignores_malformed_json_and_stops_on_close_test() {
   use tx <- test_helper.with_db
   let assert Ok(session_revocations) = pubsub.start()

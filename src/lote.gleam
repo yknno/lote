@@ -332,10 +332,19 @@ pub const ws_connect_policy = rate_policy.ws_connect_policy
 
 pub const ws_frame_policy = rate_policy.ws_frame_policy
 
+/// How often an authenticated WebSocket re-checks its session in the
+/// database. Revocations are normally delivered instantly via PubSub, but a
+/// notification can be missed (e.g. while the Postgres LISTEN connection is
+/// reconnecting, or when `pg_notify` fails and falls back to local-only
+/// delivery on another node). This bounds how long a revoked session can keep
+/// using an already-open WebSocket.
+pub const session_recheck_interval_ms = 60_000
+
 pub type WsMsg {
   ComponentMessage(server_component.ClientMessage(timeline.Msg))
   SessionRevoked(String)
   SessionExpired
+  SessionRecheck
 }
 
 pub type WsState {
@@ -346,6 +355,9 @@ pub type WsState {
     session_expires_at: Option(Timestamp),
     expiry_subject: Option(Subject(Nil)),
     expiry_timer: Option(process.Timer),
+    session_db: pog.Connection,
+    recheck_subject: Option(Subject(Nil)),
+    recheck_timer: Option(process.Timer),
     frame_tat_ms: Int,
   )
 }
@@ -459,6 +471,15 @@ pub fn ws_init_with_ip(
     None -> #(None, None)
   }
 
+  let #(recheck_subject, recheck_timer) = case session_id {
+    Some(_) -> {
+      let subject = process.new_subject()
+      let timer = process.send_after(subject, session_recheck_interval_ms, Nil)
+      #(Some(subject), Some(timer))
+    }
+    None -> #(None, None)
+  }
+
   let csrf_token =
     csrf.read_token(req, auth_ctx.secret_key_base)
     |> result.unwrap("")
@@ -488,6 +509,12 @@ pub fn ws_init_with_ip(
       |> process.select_map(subject, fn(_) { SessionExpired })
     None -> selector
   }
+  let selector = case recheck_subject {
+    Some(subject) ->
+      selector
+      |> process.select_map(subject, fn(_) { SessionRecheck })
+    None -> selector
+  }
 
   server_component.register_subject(self)
   |> lustre.send(to: component)
@@ -500,6 +527,9 @@ pub fn ws_init_with_ip(
       session_expires_at:,
       expiry_subject:,
       expiry_timer:,
+      session_db: auth_ctx.db,
+      recheck_subject:,
+      recheck_timer:,
       frame_tat_ms: rate_limit.now_ms(),
     ),
     Some(selector),
@@ -573,6 +603,22 @@ pub fn ws_handle_message(
         _, _ -> mist.continue(state)
       }
 
+    mist.Custom(SessionRecheck) ->
+      case state.session_id, state.recheck_subject {
+        Some(sid), Some(subject) ->
+          case session.is_active(state.session_db, sid) {
+            Ok(False) -> mist.stop()
+            // On a transient DB error keep the connection (PubSub revocation
+            // and the expiry timer still apply) and try again next interval.
+            Ok(True) | Error(_) -> {
+              let timer =
+                process.send_after(subject, session_recheck_interval_ms, Nil)
+              mist.continue(WsState(..state, recheck_timer: Some(timer)))
+            }
+          }
+        _, _ -> mist.continue(state)
+      }
+
     mist.Binary(_) ->
       case
         rate_limit.check_gcra(
@@ -597,6 +643,13 @@ pub fn ws_handle_message(
 
 pub fn ws_close(state: WsState) -> Nil {
   case state.expiry_timer {
+    Some(timer) -> {
+      let _ = process.cancel_timer(timer)
+      Nil
+    }
+    None -> Nil
+  }
+  case state.recheck_timer {
     Some(timer) -> {
       let _ = process.cancel_timer(timer)
       Nil

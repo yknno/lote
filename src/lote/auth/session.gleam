@@ -261,6 +261,22 @@ pub fn current_session(
   }
 }
 
+/// Re-check whether `session_id` still names an active (non-revoked,
+/// non-expired) session. Used by long-lived connections so a revocation whose
+/// PubSub notification was missed still takes effect.
+pub fn is_active(
+  db: pog.Connection,
+  session_id: String,
+) -> Result(Bool, pog.QueryError) {
+  pog.query(
+    "SELECT 1 FROM sessions WHERE id = $1 AND expires_at > NOW() LIMIT 1",
+  )
+  |> pog.parameter(pog.text(session_id))
+  |> pog.returning(decode.dynamic)
+  |> pog.execute(db)
+  |> result.map(fn(returned) { returned.count > 0 })
+}
+
 pub fn current_user(
   req: Request(body),
   db: pog.Connection,
