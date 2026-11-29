@@ -13,6 +13,7 @@ import lote/realtime/pubsub.{type PubSub}
 import lote/web/api/posts_handler
 import lote/web/auth/handler as auth_handler
 import lote/web/components/timeline
+import lote/web/cookie_policy
 import lote/web/csrf
 import lote/web/http_rate_limit
 import lote/web/oidc/authorize_handler
@@ -226,6 +227,24 @@ fn middleware(
   // responses (which echo user-authored post bodies) and rescued crashes all
   // opt out of MIME sniffing.
   |> ensure_header("x-content-type-options", "nosniff")
+  |> apply_hsts(req)
+}
+
+/// Two years, without `includeSubDomains` / `preload` so sibling hosts on the
+/// same domain are unaffected.
+pub const hsts_header_value = "max-age=63072000"
+
+/// Send HSTS only when the request actually arrived over HTTPS (directly, or
+/// via a trusted proxy's `X-Forwarded-Proto`) on a non-loopback host, so plain
+/// HTTP local development is never pinned to HTTPS.
+fn apply_hsts(resp: Response, req: Request) -> Response {
+  case
+    req.scheme == http.Https
+    && !cookie_policy.is_loopback_host(cookie_policy.request_host_name(req))
+  {
+    True -> ensure_header(resp, "strict-transport-security", hsts_header_value)
+    False -> resp
+  }
 }
 
 fn apply_origin_or_strip_cookies(

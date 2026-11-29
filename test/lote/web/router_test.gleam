@@ -1145,3 +1145,47 @@ pub fn http_write_endpoints_enforce_user_rate_limits_and_exempt_logout_test() {
 
   rate_limit.stop_memory(rate_limiter)
 }
+
+pub fn hsts_is_sent_only_for_https_non_loopback_requests_test() {
+  use tx <- test_helper.with_db
+  let assert Ok(session_revocations) = pubsub.start()
+  let assert Ok(post_pubsub) = pubsub.start()
+  let auth_ctx =
+    Auth(
+      db: tx,
+      secret_key_base: simulate.default_secret_key_base,
+      methods: [],
+      session_revocations:,
+      rate_limiter: rate_limit.disabled(),
+    )
+
+  // HTTPS on a public host (simulate default: https://wisp.example.com)
+  let https_resp =
+    simulate.request(http.Get, "/health")
+    |> router.handle_request(auth_ctx, post_pubsub)
+  assert response.get_header(https_resp, "strict-transport-security")
+    == Ok(router.hsts_header_value)
+
+  // Static assets get it too
+  let static_resp =
+    simulate.request(http.Get, "/static/lote-time.js")
+    |> router.handle_request(auth_ctx, post_pubsub)
+  assert response.get_header(static_resp, "strict-transport-security")
+    == Ok(router.hsts_header_value)
+
+  // Plain HTTP (e.g. TLS-terminating proxy not trusted) -> no HSTS
+  let http_resp =
+    simulate.request(http.Get, "/health")
+    |> request.set_scheme(http.Http)
+    |> router.handle_request(auth_ctx, post_pubsub)
+  assert response.get_header(http_resp, "strict-transport-security")
+    == Error(Nil)
+
+  // HTTPS on loopback (local development) -> no HSTS
+  let loopback_resp =
+    simulate.request(http.Get, "/health")
+    |> request.set_header("host", "localhost:8443")
+    |> router.handle_request(auth_ctx, post_pubsub)
+  assert response.get_header(loopback_resp, "strict-transport-security")
+    == Error(Nil)
+}
