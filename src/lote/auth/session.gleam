@@ -5,6 +5,8 @@ import cake/insert as i
 import cake/join as j
 import cake/select as s
 import cake/where as w
+import gleam/bit_array
+import gleam/crypto
 import gleam/dynamic/decode
 import gleam/http/request.{type Request}
 import gleam/option.{type Option, None, Some}
@@ -47,7 +49,11 @@ pub fn create(
   secret_key_base: String,
   auth_user: AuthUser,
 ) -> Result(wisp.Response, pog.QueryError) {
-  let session_id = wisp.random_string(32)
+  // The raw token only ever lives in the (signed) cookie; the database keeps
+  // its SHA-256 digest so a leaked `sessions` table cannot be replayed as
+  // cookies. Every other function sees only the digest (see read_session_id).
+  let raw_token = wisp.random_string(32)
+  let session_id = hash_token(raw_token)
   let user_agent =
     req
     |> request.get_header("user-agent")
@@ -73,7 +79,7 @@ pub fn create(
     |> i.to_query
 
   use _ <- result.map(postgres.run_write_query(query, decode.dynamic, db))
-  set_cookie(resp, req, session_id, secret_key_base, max_age_seconds)
+  set_cookie(resp, req, raw_token, secret_key_base, max_age_seconds)
 }
 
 pub fn destroy(
@@ -327,11 +333,21 @@ fn find_active_session(
   }
 }
 
+/// Returns the internal session ID: the hex SHA-256 digest of the raw cookie
+/// token, which is what `sessions.id`, revocation PubSub messages and
+/// `ActiveSession.id` all use.
 fn read_session_id(
   req: Request(body),
   secret_key_base: String,
 ) -> Result(String, Nil) {
   cookie_policy.read_signed(req, cookie_name, secret_key_base)
+  |> result.map(hash_token)
+}
+
+fn hash_token(raw_token: String) -> String {
+  crypto.hash(crypto.Sha256, <<raw_token:utf8>>)
+  |> bit_array.base16_encode
+  |> string.lowercase
 }
 
 fn set_cookie(

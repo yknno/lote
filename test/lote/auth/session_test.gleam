@@ -1,3 +1,4 @@
+import gleam/bit_array
 import gleam/crypto
 import gleam/dynamic/decode
 import gleam/erlang/process
@@ -341,4 +342,62 @@ pub fn session_cleanup_runs_periodically_and_publishes_revocations_test() {
   // DB has no expired rows remaining and active session is untouched
   assert session.delete_expired(tx, 10) == Ok([])
   assert session.current_user(active_authed, tx, secret) == Some(alice)
+}
+
+pub fn session_table_stores_only_token_digest_and_migrated_rows_still_work_test() {
+  use tx <- test_helper.with_db
+
+  let assert Ok(created) = user.create(tx, "Digest Session User")
+  let secret = "digest_session_secret_key_base_0123456789abcdefghijklmnopqr"
+
+  let req = simulate.browser_request(http.Post, "/auth/password/login")
+  let assert Ok(resp) = session.create(wisp.ok(), req, tx, secret, created)
+  let authed_req =
+    simulate.browser_request(http.Get, "/")
+    |> simulate.session(req, resp)
+
+  // Recover the raw token from the signed cookie the browser holds
+  let cookie_name = session.secure_cookie_name
+  let assert Ok(signed) =
+    request.get_cookies(authed_req) |> list.key_find(cookie_name)
+  let assert Ok(raw_bits) =
+    crypto.verify_signed_message(signed, <<secret:utf8>>)
+  let assert Ok(raw_token) = bit_array.to_string(raw_bits)
+
+  let count_rows = fn(id: String) {
+    let assert Ok(returned) =
+      pog.query("SELECT COUNT(*) FROM sessions WHERE id = $1")
+      |> pog.parameter(pog.text(id))
+      |> pog.returning(decode.field(0, decode.int, decode.success))
+      |> pog.execute(tx)
+    let assert [n] = returned.rows
+    n
+  }
+
+  // The raw cookie token is never stored; only its digest is.
+  assert count_rows(raw_token) == 0
+  let assert Some(sid) = session.session_id(authed_req, secret)
+  assert sid != raw_token
+  assert count_rows(sid) == 1
+  assert session.current_user(authed_req, tx, secret) == Some(created)
+
+  // A legacy row converted by the hash_session_ids migration SQL keeps
+  // working with the cookie the browser already holds.
+  let legacy_token = "legacyRawSessionToken0123456789AB"
+  let assert Ok(_) =
+    pog.query(
+      "INSERT INTO sessions (id, user_id, expires_at)
+      VALUES (encode(sha256(convert_to($1, 'UTF8')), 'hex'), $2, NOW() + INTERVAL '1 day')",
+    )
+    |> pog.parameter(pog.text(legacy_token))
+    |> pog.parameter(pog.int(created.id))
+    |> pog.returning(decode.dynamic)
+    |> pog.execute(tx)
+  let legacy_req =
+    simulate.browser_request(http.Get, "/")
+    |> request.set_cookie(
+      cookie_name,
+      crypto.sign_message(<<legacy_token:utf8>>, <<secret:utf8>>, crypto.Sha512),
+    )
+  assert session.current_user(legacy_req, tx, secret) == Some(created)
 }
