@@ -51,7 +51,9 @@ pub type TokenError {
 }
 
 pub type Introspection {
-  Active(principal: Principal, exp: Int, iat: Int)
+  /// `token_type` is the RFC 6749 §5.1 access token type (`"Bearer"`) and is
+  /// `None` for refresh tokens, which are not usable as access tokens.
+  Active(principal: Principal, exp: Int, iat: Int, token_type: Option(String))
   Inactive
 }
 
@@ -1126,7 +1128,7 @@ pub fn introspect_raw_token(
   client: Client,
   raw_token: String,
 ) -> Result(Introspection, pog.QueryError) {
-  let decoder = {
+  let decoder = fn(token_type: Option(String)) {
     use uid <- decode.field(0, decode.int)
     use uname <- decode.field(1, decode.string)
     use sub <- decode.field(2, uuid.decoder())
@@ -1151,6 +1153,7 @@ pub fn introspect_raw_token(
         ),
         exp:,
         iat:,
+        token_type:,
       ),
       stored_hash,
     ))
@@ -1189,7 +1192,7 @@ pub fn introspect_raw_token(
         pog.query(at_sql)
         |> pog.parameter(pog.bytea(token_hash))
         |> pog.parameter(pog.int(client.id))
-        |> pog.returning(decoder)
+        |> pog.returning(decoder(Some("Bearer")))
         |> pog.execute(db),
       )
 
@@ -1233,7 +1236,7 @@ pub fn introspect_raw_token(
         pog.query(rt_sql)
         |> pog.parameter(pog.bytea(token_hash))
         |> pog.parameter(pog.int(client.id))
-        |> pog.returning(decoder)
+        |> pog.returning(decoder(None))
         |> pog.execute(db),
       )
 

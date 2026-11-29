@@ -1007,6 +1007,21 @@ pub fn oidc_auth_code_pkce_refresh_rotation_reuse_introspect_and_revoke_http_tes
   assert aud == test_issuer
   assert string.length(sub) == 36
 
+  // - Introspecting the refresh token is active but reports no access
+  //   token_type, so it cannot be mistaken for a Bearer access token
+  let rt_introspect =
+    simulate.request(http.Post, "/oidc/introspect")
+    |> request.set_header(
+      "authorization",
+      basic_auth_header(conf_app.client_id, conf_secret.secret),
+    )
+    |> simulate.form_body([#("token", conf_rt1)])
+    |> dispatch
+  assert rt_introspect.status == 200
+  let rt_body = simulate.read_body(rt_introspect)
+  assert json.parse(rt_body, active_decoder) == Ok(True)
+  assert !string.contains(rt_body, "token_type")
+
   // Refresh token rotation with narrowed scope -> 200 (conf_at2, conf_rt2)
   let rotate_resp =
     simulate.request(http.Post, "/oidc/token")
