@@ -1066,3 +1066,46 @@ fn make_oidc(
     rate_limiter: rate_limit.disabled(),
   )
 }
+
+pub fn app_and_bot_names_reject_spoofing_codepoints_test() {
+  use tx <- test_helper.with_db
+  let assert Ok(owner) = user.create(tx, "SpoofNameOwner")
+  let create = fn(name: String) {
+    client.create_app(
+      tx,
+      owner.id,
+      name,
+      False,
+      client.Public,
+      client.Web,
+      ["https://app.example/cb"],
+      set.from_list([scope.PostsRead]),
+    )
+  }
+
+  // Right-to-left override (U+202E), bidi isolate (U+2066), C0 / C1 controls,
+  // zero-width-only and filler-only names are rejected
+  let assert Error(client.InvalidInput(_)) =
+    create("Lote \u{202E}lacif\u{202C}fO")
+  let assert Error(client.InvalidInput(_)) = create("App\u{2066}x\u{2069}")
+  let assert Error(client.InvalidInput(_)) = create("Bad\u{0007}Bell")
+  let assert Error(client.InvalidInput(_)) = create("Bad\u{0085}Next")
+  let assert Error(client.InvalidInput(_)) = create("\u{200B}\u{200B}")
+  let assert Error(client.InvalidInput(_)) = create("\u{3164}")
+
+  // Ordinary names (including non-ASCII and surrounding whitespace) still work
+  let assert Ok(#(ok_app, None)) = create("  日本語アプリ ✨ ")
+  assert ok_app.name == "日本語アプリ ✨"
+
+  // Subordinate bot names go through the same validation
+  let assert Error(client.InvalidInput(_)) =
+    client.create_subordinate_bot(
+      tx,
+      owner.id,
+      "Bot\u{202E}",
+      set.from_list([scope.PostsRead]),
+      "default",
+      None,
+    )
+  Nil
+}

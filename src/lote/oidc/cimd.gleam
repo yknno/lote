@@ -651,7 +651,7 @@ fn validate_doc_client_name(
   case client_name_opt {
     None -> Ok(fallback_host)
     Some(raw) ->
-      case has_unsafe_display_codepoint(raw) {
+      case client.has_unsafe_display_codepoint(raw) {
         True ->
           Error(InvalidDocument(
             "client_name must not contain control or bidirectional override characters",
@@ -662,7 +662,7 @@ fn validate_doc_client_name(
           case
             len >= 1
             && len <= max_client_name_chars
-            && has_visible_display_codepoint(trimmed)
+            && client.has_visible_display_codepoint(trimmed)
           {
             True -> Ok(trimmed)
             False ->
@@ -673,39 +673,6 @@ fn validate_doc_client_name(
         }
       }
   }
-}
-
-fn has_unsafe_display_codepoint(s: String) -> Bool {
-  s
-  |> string.to_utf_codepoints
-  |> list.any(fn(cp) {
-    case string.utf_codepoint_to_int(cp) {
-      n if n < 0x20 || n == 0x7F -> True
-      n if n >= 0x80 && n <= 0x9F -> True
-      0x061C | 0x200E | 0x200F | 0x2028 | 0x2029 -> True
-      n if n >= 0x202A && n <= 0x202E -> True
-      n if n >= 0x2066 && n <= 0x2069 -> True
-      n if n >= 0xE0000 && n <= 0xE007F -> True
-      _ -> False
-    }
-  })
-}
-
-fn has_visible_display_codepoint(s: String) -> Bool {
-  s
-  |> string.to_utf_codepoints
-  |> list.any(fn(cp) {
-    case string.utf_codepoint_to_int(cp) {
-      0x20 | 0x00A0 | 0x1680 | 0x3000 -> False
-      n if n >= 0x2000 && n <= 0x200A -> False
-      0x00AD | 0x034F | 0x180E | 0x3164 | 0xFEFF | 0xFFA0 -> False
-      n if n >= 0x115F && n <= 0x1160 -> False
-      n if n >= 0x17B4 && n <= 0x17B5 -> False
-      n if n >= 0x200B && n <= 0x200D -> False
-      n if n >= 0x2060 && n <= 0x2064 -> False
-      _ -> True
-    }
-  })
 }
 
 fn validate_doc_scopes(

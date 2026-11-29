@@ -1163,12 +1163,63 @@ fn generate_client_secret() -> #(String, String, BitArray) {
 fn validate_name(raw: String) -> Result(String, Error) {
   let trimmed = string.trim(raw)
   let len = string.length(trimmed)
-  case len {
-    0 -> Error(InvalidInput("Client name is required"))
-    n if n > max_name_length ->
+  // App names are rendered on other users' consent screens (Public apps), so
+  // apply the same anti-spoofing rules as CIMD `client_name`.
+  case len, has_unsafe_display_codepoint(trimmed) {
+    0, _ -> Error(InvalidInput("Client name is required"))
+    n, _ if n > max_name_length ->
       Error(InvalidInput("Client name must be at most 100 characters"))
-    _ -> Ok(trimmed)
+    _, True ->
+      Error(InvalidInput(
+        "Client name must not contain control or bidirectional override characters",
+      ))
+    _, False ->
+      case has_visible_display_codepoint(trimmed) {
+        True -> Ok(trimmed)
+        False ->
+          Error(InvalidInput(
+            "Client name must contain at least one visible character",
+          ))
+      }
   }
+}
+
+/// True when `s` contains characters that can visually spoof a name shown on a
+/// consent screen: C0/C1 controls, line/paragraph separators, bidirectional
+/// marks/overrides/isolates (e.g. U+202E), and tag characters.
+pub fn has_unsafe_display_codepoint(s: String) -> Bool {
+  s
+  |> string.to_utf_codepoints
+  |> list.any(fn(cp) {
+    case string.utf_codepoint_to_int(cp) {
+      n if n < 0x20 || n == 0x7F -> True
+      n if n >= 0x80 && n <= 0x9F -> True
+      0x061C | 0x200E | 0x200F | 0x2028 | 0x2029 -> True
+      n if n >= 0x202A && n <= 0x202E -> True
+      n if n >= 0x2066 && n <= 0x2069 -> True
+      n if n >= 0xE0000 && n <= 0xE007F -> True
+      _ -> False
+    }
+  })
+}
+
+/// True when `s` contains at least one character that renders visibly (i.e. it
+/// is not made up solely of spaces, fillers or zero-width characters).
+pub fn has_visible_display_codepoint(s: String) -> Bool {
+  s
+  |> string.to_utf_codepoints
+  |> list.any(fn(cp) {
+    case string.utf_codepoint_to_int(cp) {
+      0x20 | 0x00A0 | 0x1680 | 0x3000 -> False
+      n if n >= 0x2000 && n <= 0x200A -> False
+      0x00AD | 0x034F | 0x180E | 0x3164 | 0xFEFF | 0xFFA0 -> False
+      n if n >= 0x115F && n <= 0x1160 -> False
+      n if n >= 0x17B4 && n <= 0x17B5 -> False
+      n if n >= 0x200B && n <= 0x200D -> False
+      n if n >= 0x2060 && n <= 0x2064 -> False
+      _ -> True
+    }
+  })
 }
 
 fn validate_secret_label(raw: String) -> Result(String, Error) {
