@@ -238,13 +238,15 @@ pub const hsts_header_value = "max-age=63072000"
 /// via a trusted proxy's `X-Forwarded-Proto`) on a non-loopback host, so plain
 /// HTTP local development is never pinned to HTTPS.
 fn apply_hsts(resp: Response, req: Request) -> Response {
-  case
-    req.scheme == http.Https
-    && !cookie_policy.is_loopback_host(cookie_policy.request_host_name(req))
-  {
+  case should_send_hsts(req) {
     True -> ensure_header(resp, "strict-transport-security", hsts_header_value)
     False -> resp
   }
+}
+
+pub fn should_send_hsts(req: request.Request(body)) -> Bool {
+  req.scheme == http.Https
+  && !cookie_policy.is_loopback_host(cookie_policy.request_host_name(req))
 }
 
 fn apply_origin_or_strip_cookies(

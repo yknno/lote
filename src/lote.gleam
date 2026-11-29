@@ -381,22 +381,15 @@ fn serve_timeline_ws(
   ip: String,
 ) -> Response(ResponseData) {
   case origin.verify_same_origin(req) {
-    False ->
-      response.new(403)
-      |> response.set_header("cache-control", "no-store")
-      |> response.set_body(mist.Bytes(bytes_tree.from_string("Forbidden")))
+    False -> ws_rejection_response(req, 403, "Forbidden")
 
     True ->
       case check_ws_connect_limit(auth_ctx.rate_limiter, ip) {
         rate_limit.Limited(retry_after_seconds:) ->
-          response.new(429)
-          |> response.set_header("cache-control", "no-store")
+          ws_rejection_response(req, 429, "Too Many Requests")
           |> response.set_header(
             "retry-after",
             int.to_string(retry_after_seconds),
-          )
-          |> response.set_body(
-            mist.Bytes(bytes_tree.from_string("Too Many Requests")),
           )
 
         rate_limit.Allowed(_) ->
@@ -414,6 +407,31 @@ fn serve_timeline_ws(
             on_close: ws_close,
           )
       }
+  }
+}
+
+/// Plain-text rejection for the `/ws` upgrade endpoint. `/ws` bypasses the wisp
+/// router middleware, so the security headers it would add (`nosniff`, HSTS)
+/// are applied here explicitly.
+pub fn ws_rejection_response(
+  req: Request(body),
+  status: Int,
+  message: String,
+) -> Response(ResponseData) {
+  let resp =
+    response.new(status)
+    |> response.set_header("content-type", "text/plain; charset=utf-8")
+    |> response.set_header("cache-control", "no-store")
+    |> response.set_header("x-content-type-options", "nosniff")
+    |> response.set_body(mist.Bytes(bytes_tree.from_string(message)))
+  case router.should_send_hsts(req) {
+    True ->
+      response.set_header(
+        resp,
+        "strict-transport-security",
+        router.hsts_header_value,
+      )
+    False -> resp
   }
 }
 
