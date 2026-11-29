@@ -200,9 +200,27 @@ fn handle_get(
                             Some(q) if q != "" -> "/oidc/authorize?" <> q
                             _ -> "/oidc/authorize"
                           }
-                          wisp.redirect(to: return_to.login_redirect_path(
-                            target,
-                          ))
+                          // `return_to.sanitize` が拒否する（主に上限バイト長を
+                          // 超える）場合、`login_redirect_path` は return_to を黙って
+                          // 落とし、ログイン後に `/` へ着地して認可フローが失われる。
+                          // redirect_uri は検証済みなので、クライアントへ明示的に
+                          // invalid_request を返す。
+                          case return_to.sanitize(Some(target)) {
+                            Some(safe_target) ->
+                              wisp.redirect(to: return_to.login_redirect_path(
+                                safe_target,
+                              ))
+                            None ->
+                              wisp.redirect(to: build_error_redirect(
+                                pre.redirect_uri,
+                                "invalid_request",
+                                Some(
+                                  "Authorization request is too long to resume after login",
+                                ),
+                                pre.state,
+                                oidc_ctx.issuer,
+                              ))
+                          }
                         }
                       }
 

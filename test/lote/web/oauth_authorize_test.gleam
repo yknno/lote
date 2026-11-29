@@ -367,6 +367,34 @@ pub fn end_to_end_login_return_to_consent_skip_step_up_and_token_exchange_test()
   assert string.starts_with(login_loc, "/auth/login?return_to=")
 
   // Follow redirect to GET /auth/login?return_to=..., mistype password once, then succeed -> lands back on authz_path!
+  // An otherwise valid authorization request whose URL exceeds the return_to
+  // limit must not silently drop return_to (which would land the user on `/`
+  // after login and lose the flow); it must redirect back to the client with
+  // error=invalid_request + iss + state instead.
+  let long_state = string.repeat("s", 512)
+  let long_nonce = string.repeat("n", 512)
+  let long_authz_path =
+    authz_path
+    <> "&nonce="
+    <> long_nonce
+    <> "&x_pad="
+    <> string.repeat("p", return_to.max_bytes)
+  let long_authz_path =
+    string.replace(
+      long_authz_path,
+      "&state=" <> uri.percent_encode("a+b=1"),
+      "&state=" <> long_state,
+    )
+  assert string.byte_size(long_authz_path) > return_to.max_bytes
+  let long_unauth_resp =
+    dispatch(simulate.browser_request(http.Get, long_authz_path))
+  assert long_unauth_resp.status == 303
+  let #(long_base, long_q) = parse_location_query(long_unauth_resp)
+  assert string.starts_with(long_base, web_redirect <> "?")
+  assert list.key_find(long_q, "error") == Ok("invalid_request")
+  assert list.key_find(long_q, "iss") == Ok(test_issuer)
+  assert list.key_find(long_q, "state") == Ok(long_state)
+
   let login_get_req = simulate.browser_request(http.Get, login_loc)
   let login_get_resp = dispatch(login_get_req)
   assert login_get_resp.status == 200
