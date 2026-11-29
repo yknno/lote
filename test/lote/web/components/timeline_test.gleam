@@ -17,6 +17,7 @@ import lustre
 import lustre/effect.{type Effect}
 import lustre/element
 import lustre/server_component
+import pog
 
 fn render_html(model: timeline.Model) -> String {
   model
@@ -1099,4 +1100,32 @@ pub fn timeline_ws_read_and_delete_actions_enforce_rate_limits_test() {
   let assert Ok(Some(_)) = post_repo.find_by_id(tx, newest_post.id)
 
   rate_limit.stop_memory(rate_limiter)
+}
+
+pub fn initial_load_failure_shows_error_instead_of_empty_timeline_test() {
+  use tx <- test_helper.with_db
+
+  let assert Ok(alice) = user.create(tx, "InitFailAlice")
+  let assert Ok(_) = post_repo.create(tx, alice.id, "exists but unreadable")
+
+  // Abort the surrounding transaction so every later query fails.
+  let assert Error(_) =
+    pog.query("SELECT 1 / 0")
+    |> pog.execute(tx)
+
+  let assert Ok(post_pubsub) = pubsub.start()
+  let #(model, _) =
+    timeline.init(timeline.Flags(
+      db: tx,
+      pubsub: post_pubsub,
+      rate_limiter: rate_limit.disabled(),
+      user: Some(alice),
+      csrf_token: "test-csrf-token",
+    ))
+
+  assert model.posts == []
+  assert model.timeline_error == Some(timeline.initial_load_error_message)
+  let html = render_html(model)
+  assert string.contains(html, "role=\"alert\"")
+  assert string.contains(html, timeline.initial_load_error_message)
 }

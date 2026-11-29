@@ -140,6 +140,9 @@ pub type Flags {
 
 const max_incremental_fetch = 100
 
+pub const initial_load_error_message =
+  "Failed to load posts. Please reload the page."
+
 pub type Model {
   Model(
     db: pog.Connection,
@@ -348,9 +351,15 @@ pub fn init(flags: Flags) -> #(Model, Effect(Msg)) {
 }
 
 pub fn init_with_ip(flags: Flags, client_ip: String) -> #(Model, Effect(Msg)) {
-  let #(posts, has_more) = case load_recent_page(flags.db) {
-    Ok(page) -> page
-    Error(_) -> #([], False)
+  let #(posts, has_more, initial_error) = case load_recent_page(flags.db) {
+    Ok(#(posts, has_more)) -> #(posts, has_more, None)
+    Error(err) -> {
+      // 失敗を「投稿 0 件」と区別できるように、ログに残してバナーで通知する。
+      wisp.log_warning(
+        "Failed to load initial timeline page: " <> string.inspect(err),
+      )
+      #([], False, Some(initial_load_error_message))
+    }
   }
 
   let read_rate_key = case flags.user {
@@ -391,7 +400,7 @@ pub fn init_with_ip(flags: Flags, client_ip: String) -> #(Model, Effect(Msg)) {
       form_key: 0,
       submitting: False,
       form_error: None,
-      timeline_error: None,
+      timeline_error: initial_error,
     ),
     subscribe_effect,
   )
