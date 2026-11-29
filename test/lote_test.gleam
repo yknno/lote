@@ -1,6 +1,8 @@
 import gleam/dynamic/decode
 import gleam/erlang/process
 import gleam/http
+import gleam/http/request
+import gleam/http/response
 import gleam/int
 import gleam/option.{None, Some}
 import gleam/time/duration
@@ -14,6 +16,7 @@ import lote/db/post_repo
 import lote/rate_limit
 import lote/realtime/pubsub
 import lote/test_helper
+import lote/web/router
 import lustre/server_component
 import mist
 import pog
@@ -429,4 +432,26 @@ pub fn ws_connect_and_frame_rate_limits_enforce_burst_and_close_flooding_client_
 
   close_and_wait(state0, post_pubsub)
   rate_limit.stop_memory(rate_limiter)
+}
+
+pub fn ws_rejection_response_carries_security_headers_test() {
+  let https_req = simulate.request(http.Get, "/ws")
+  let forbidden = lote.ws_rejection_response(https_req, 403, "Forbidden")
+  assert forbidden.status == 403
+  assert response.get_header(forbidden, "content-type")
+    == Ok("text/plain; charset=utf-8")
+  assert response.get_header(forbidden, "cache-control") == Ok("no-store")
+  assert response.get_header(forbidden, "x-content-type-options")
+    == Ok("nosniff")
+  assert response.get_header(forbidden, "strict-transport-security")
+    == Ok(router.hsts_header_value)
+
+  let local_req =
+    simulate.request(http.Get, "/ws")
+    |> request.set_scheme(http.Http)
+    |> request.set_header("host", "localhost:8080")
+  let limited = lote.ws_rejection_response(local_req, 429, "Too Many Requests")
+  assert limited.status == 429
+  assert response.get_header(limited, "x-content-type-options") == Ok("nosniff")
+  assert response.get_header(limited, "strict-transport-security") == Error(Nil)
 }
