@@ -186,6 +186,7 @@ pub type Msg {
   PostsReloaded(List(Post), Bool, Set(String))
   NewerPostsLoaded(posts: List(Post), cleared_pending: Set(String))
   NewerPostsLoadFailed
+  PostsReloadFailed
   OlderPostsLoaded(cursor: String, posts: List(Post), has_more: Bool)
   OlderPostsLoadFailed
   PostCreated(Post)
@@ -804,6 +805,11 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       )
     }
 
+    PostsReloadFailed -> #(
+      Model(..model, timeline_error: Some(initial_load_error_message)),
+      effect.none(),
+    )
+
     NewerPostsLoadFailed -> #(
       Model(
         ..model,
@@ -879,7 +885,9 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
                     "Failed to reload posts after deletion: "
                     <> string.inspect(err),
                   )
-                  Nil
+                  // Without this the user is left on an empty timeline with
+                  // no "Load older" footer (it needs a cursor) and no error.
+                  dispatch(PostsReloadFailed)
                 }
               }
             })
