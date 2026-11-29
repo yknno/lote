@@ -1,4 +1,5 @@
 import gleam/io
+import gleam/string
 import lote/auth/password
 import lote/auth/user
 import lote/config
@@ -18,10 +19,35 @@ pub type SeedError {
 
 pub fn main() -> Nil {
   let cfg = config.load()
+  case check_seed_allowed(cfg.issuer_url) {
+    Ok(Nil) -> Nil
+    Error(reason) -> {
+      io.println_error(reason)
+      panic as "Refusing to seed development users"
+    }
+  }
   let db = pool.start(cfg.database_url)
 
   run_seed_user(db, "alice", "Alice", "password1234")
   run_seed_user(db, "bob", "Bob", "password1234")
+}
+
+/// The seed creates accounts with a well-known password (`password1234`), and
+/// the module ships in the production erlang-shipment. Refuse to run when the
+/// issuer is `https://` (which `config.load_strict` treats as production and
+/// requires real secrets for), so an accidental `gleam run -m lote/seed` or
+/// `entrypoint.sh` invocation against a production database cannot create
+/// guessable logins.
+pub fn check_seed_allowed(issuer_url: String) -> Result(Nil, String) {
+  case string.starts_with(string.lowercase(issuer_url), "https://") {
+    False -> Ok(Nil)
+    True ->
+      Error(
+        "Refusing to seed development users with a well-known password: ISSUER_URL is "
+        <> issuer_url
+        <> " (https:// issuers are treated as production)",
+      )
+  }
 }
 
 fn run_seed_user(
