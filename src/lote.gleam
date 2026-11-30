@@ -1,3 +1,4 @@
+import argv
 import gleam/bytes_tree
 import gleam/erlang/process.{type Subject}
 import gleam/http/request.{type Request}
@@ -17,6 +18,7 @@ import lote/auth/session
 import lote/auth/session_cleanup
 import lote/config
 import lote/db/pool
+import lote/migrate
 import lote/oidc.{type Oidc}
 import lote/oidc/cleanup as oidc_cleanup
 import lote/oidc/jwt
@@ -37,6 +39,14 @@ import wisp
 import wisp/wisp_mist
 
 pub fn main() -> Nil {
+  case argv.load().arguments {
+    // `entrypoint.sh run migrate` (production image) or `gleam run -- migrate`
+    ["migrate"] -> migrate.main()
+    _ -> serve()
+  }
+}
+
+fn serve() -> Nil {
   wisp.configure_logger()
 
   let cfg = case config.load_strict() {
