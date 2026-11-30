@@ -7,11 +7,18 @@ WORKDIR /build
 COPY gleam.toml manifest.toml ./
 RUN gleam deps download
 
+# Fetch the Tailwind CLI against a stub module so this layer (including the
+# dev-mode dependency build that `lustre/dev` needs) depends only on
+# gleam.toml / manifest.toml and is reused when only src/ or priv/ change.
+RUN mkdir -p src \
+    && printf 'pub fn main() -> Nil {\n  Nil\n}\n' > src/lote.gleam \
+    && gleam run -m lustre/dev add tailwind \
+    && rm -rf src
+
 COPY src ./src
 COPY priv ./priv
 
-RUN gleam run -m lustre/dev add tailwind \
-    && mkdir -p priv/static \
+RUN mkdir -p priv/static \
     && .lustre/bin/tailwindcss-*/tailwindcss-* -i src/lote.css -o priv/static/app.css --minify \
     && gleam export erlang-shipment
 
