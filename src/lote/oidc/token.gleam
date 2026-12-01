@@ -930,6 +930,31 @@ pub fn authenticate_access_token(
   raw_token: String,
   expected_audience: Option(String),
 ) -> Result(Principal, Nil) {
+  case expected_audience {
+    None -> authenticate_access_token_internal(db, raw_token, None)
+    Some(aud) -> authenticate_access_token_internal(db, raw_token, Some([aud]))
+  }
+}
+
+/// Authenticates an access token whose `audience` matches any of the explicit
+/// `expected_audiences`. An empty `expected_audiences` list fails closed.
+pub fn authenticate_access_token_any_audience(
+  db: pog.Connection,
+  raw_token: String,
+  expected_audiences: List(String),
+) -> Result(Principal, Nil) {
+  case expected_audiences {
+    [] -> Error(Nil)
+    audiences ->
+      authenticate_access_token_internal(db, raw_token, Some(audiences))
+  }
+}
+
+fn authenticate_access_token_internal(
+  db: pog.Connection,
+  raw_token: String,
+  expected_audiences: Option(List(String)),
+) -> Result(Principal, Nil) {
   case is_valid_token_format("lote_at_", raw_token) {
     False -> Error(Nil)
     True -> {
@@ -955,7 +980,7 @@ pub fn authenticate_access_token(
           WHERE at.token_hash = $1
             AND at.expires_at > NOW()
             AND g.expires_at > NOW()
-            AND ($2::text IS NULL OR at.audience = $2::text)
+            AND ($2::text[] IS NULL OR at.audience = ANY($2::text[]))
           LIMIT 1
         ),
         touch_at AS (
@@ -1014,7 +1039,10 @@ pub fn authenticate_access_token(
       let res =
         pog.query(sql)
         |> pog.parameter(pog.bytea(token_hash))
-        |> pog.parameter(pog.nullable(pog.text, expected_audience))
+        |> pog.parameter(pog.nullable(
+          fn(items) { pog.array(pog.text, items) },
+          expected_audiences,
+        ))
         |> pog.returning(decoder)
         |> pog.execute(db)
 
