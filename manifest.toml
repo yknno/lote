@@ -60,6 +60,7 @@ packages = [
 
 [requirements]
 argus = { version = ">= 2.0.0 and < 3.0.0" }
+argv = { version = ">= 1.1.0 and < 2.0.0" }
 cake = { version = ">= 4.1.0 and < 5.0.0" }
 cake_pog = { version = ">= 1.5.0 and < 2.0.0" }
 cigogne = { version = ">= 5.0.6 and < 6.0.0" }

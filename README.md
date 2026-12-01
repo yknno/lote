@@ -52,6 +52,18 @@ AUTH_ADAPTERS=password mise exec -- gleam run
 
 ブラウザで `http://localhost:8080` を開きます。
 
+## Docker Image
+
+本番用イメージ（`erlang-shipment`）には Gleam ツールチェーンと `gleam.toml` が含まれないため、`gleam run -m cigogne` は使えません。マイグレーションはアプリ自身のサブコマンドで適用します（未適用分のみ適用・冪等。失敗時は終了コード 1）。
+
+```sh
+docker build -t lote .
+docker run --rm -e DATABASE_URL=postgres://... lote run migrate
+docker run --rm -p 8080:8080 -e DATABASE_URL=postgres://... -e AUTH_ADAPTERS=password lote
+```
+
+ローカルでも `mise exec -- gleam run -- migrate` で同じ処理を実行できます。
+
 ## Environment Variables
 
 | Variable | Description | Default |
