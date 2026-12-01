@@ -7,6 +7,9 @@ on:
       - main
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -28,10 +31,21 @@ jobs:
       DATABASE_URL: postgres://postgres:postgres@localhost:5432/lote
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
       - uses: erlef/setup-beam@v1.24.1
         with:
           version-file: mise.toml
           version-type: strict
+      # Reuse downloaded Hex packages and compiled dependencies. The key only
+      # changes with the toolchain (mise.toml) or locked deps (manifest.toml);
+      # Gleam recompiles any project modules that changed since the cache.
+      - uses: actions/cache@v6.1.0
+        with:
+          path: |
+            ~/.cache/gleam
+            build
+          key: gleam-${{ runner.os }}-${{ hashFiles('mise.toml', 'manifest.toml') }}
       - run: gleam deps download
       - run: gleam run -m cigogne -- all
       - run: gleam test
