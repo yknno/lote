@@ -347,6 +347,103 @@ pub fn revoking_confidential_app_secret_invalidates_access_token_while_preservin
   assert grant.list_active_grants_for_user(tx, alice.id) == Ok([active_grant])
 }
 
+pub fn revoking_confidential_app_secret_on_non_refresh_grant_deletes_grant_test() {
+  use tx <- test_helper.with_db
+  let assert Ok(session_revocations) = pubsub.start()
+  let assert Ok(grant_revocations) = pubsub.start()
+  let assert Ok(post_pubsub) = pubsub.start()
+
+  let secret_key = "conf_app_no_rt_secret_revocation_key_base_0123456789abcdef"
+  let issuer = "https://lote.example"
+  let limiter = rate_limit.disabled()
+
+  let auth_ctx =
+    Auth(
+      db: tx,
+      secret_key_base: secret_key,
+      methods: [Password],
+      session_revocations:,
+      rate_limiter: limiter,
+    )
+  let oidc_ctx = oidc.new(tx, issuer, grant_revocations, limiter)
+
+  let dispatch = fn(req: wisp.Request) {
+    router.handle_request_with_oidc(
+      req,
+      auth_ctx,
+      oidc_ctx,
+      post_pubsub,
+      "127.0.0.1",
+    )
+  }
+
+  let assert Ok(alice) = user.create(tx, "ConfNoRtAlice")
+  let redirect_uri = "https://app.example/no-rt-cb"
+  let scopes = set.from_list([scope.OpenId, scope.PostsRead])
+
+  let assert Ok(#(conf_app, Some(secret_1))) =
+    client.create_app(
+      tx,
+      alice.id,
+      "Confidential Non-Refresh App",
+      True,
+      client.Private,
+      client.Web,
+      [redirect_uri],
+      scopes,
+    )
+
+  let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+  let challenge = token.compute_pkce_s256_challenge(verifier)
+  let assert Ok(#(consent_id, _, _)) =
+    grant.upsert_consent(tx, alice.id, conf_app.id, scopes)
+  let assert Ok(#(auth_code, _)) =
+    token.issue_authorization_code(
+      tx,
+      consent_id,
+      scopes,
+      issuer,
+      redirect_uri,
+      challenge,
+      None,
+      "Browser/1.0",
+    )
+
+  let ex_resp =
+    simulate.request(http.Post, "/oidc/token")
+    |> request.set_header(
+      "authorization",
+      basic_header(conf_app.client_id, secret_1.secret),
+    )
+    |> simulate.form_body([
+      #("grant_type", "authorization_code"),
+      #("code", auth_code),
+      #("redirect_uri", redirect_uri),
+      #("code_verifier", verifier),
+    ])
+    |> dispatch
+  assert ex_resp.status == 200
+  let assert #(at_1, None) = parse_issued_tokens(ex_resp)
+
+  let assert Ok([active_grant]) =
+    grant.list_active_grants_for_user(tx, alice.id)
+
+  // Revoking secret_1 cascade-deletes BOTH at_1 AND the non-refresh grant row!
+  assert client.revoke_secret_returning_grants(
+      tx,
+      alice.id,
+      conf_app.client_id,
+      secret_1.info.public_id,
+    )
+    == Ok(Some([active_grant.public_id]))
+  assert grant.list_active_grants_for_user(tx, alice.id) == Ok([])
+  assert dispatch(
+      simulate.request(http.Get, "/api/v1/posts")
+      |> request.set_header("authorization", "Bearer " <> at_1),
+    ).status
+    == 401
+}
+
 pub fn concurrent_create_secret_enforces_max_active_secrets_limit_test() {
   let cfg = config.load()
   let pool_name = process.new_name("lote_create_secret_concurrent_db")

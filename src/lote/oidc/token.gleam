@@ -626,6 +626,7 @@ pub fn exchange_authorization_code_with_secret(
                   UPDATE oidc_grants
                   SET
                     last_used_at = NOW(),
+                    issued_by_secret_id = $6,
                     expires_at = NOW() + ($5::bigint * INTERVAL '1 second')
                   FROM mark_used
                   WHERE oidc_grants.id = mark_used.grant_id
@@ -839,7 +840,9 @@ pub fn rotate_refresh_token_with_secret(
           let rotate_sql =
             "WITH mark_used AS (
               UPDATE oidc_refresh_tokens
-              SET used_at = NOW()
+              SET
+                used_at = NOW(),
+                expires_at = GREATEST(expires_at, NOW() + INTERVAL '7 days')
               WHERE token_hash = $1
                 AND used_at IS NULL
                 AND expires_at > NOW()

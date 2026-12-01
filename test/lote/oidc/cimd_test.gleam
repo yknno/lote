@@ -201,7 +201,8 @@ pub fn parse_and_validate_document_strict_compliance_test() {
     )
   assert meta2.client_name == "Example CLI"
   assert meta2.application_type == client.Native
-  assert meta2.allowed_scopes == set.from_list([scope.OpenId, scope.PostsRead])
+  assert meta2.allowed_scopes
+    == set.from_list([scope.OpenId, scope.OfflineAccess, scope.PostsRead])
   assert meta2.cache_ttl_seconds == 1200
 
   // Cache-Control min/max clamping

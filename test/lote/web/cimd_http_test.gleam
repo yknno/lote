@@ -767,7 +767,9 @@ pub fn cimd_token_revalidates_expired_metadata_shrinks_scopes_and_handles_takedo
     |> dispatch_v2
   assert blocked_write.status == 403
 
-  // 3. Expire cimd_expires_at again and simulate 404 takedown of the metadata document
+  // 3. Expire cimd_expires_at again: transient network Timeout and upstream 502
+  // return 503 temporarily_unavailable (with Retry-After) instead of 401
+  // invalid_client, preserving rt2 so retry succeeds when metadata recovers!
   let assert Ok(_) =
     pog.query(
       "UPDATE oidc_clients SET cimd_expires_at = NOW() - INTERVAL '10 seconds' WHERE client_id = $1",
@@ -775,6 +777,44 @@ pub fn cimd_token_revalidates_expired_metadata_shrinks_scopes_and_handles_takedo
     |> pog.parameter(pog.text(cid))
     |> pog.execute(tx)
 
+  let dispatch_timeout = dispatch_with_doc(Error(cimd.Timeout))
+  let timeout_refresh =
+    simulate.request(http.Post, "/oidc/token")
+    |> simulate.form_body([
+      #("grant_type", "refresh_token"),
+      #("client_id", cid),
+      #("refresh_token", rt2),
+    ])
+    |> dispatch_timeout
+  assert timeout_refresh.status == 503
+  assert response.get_header(timeout_refresh, "retry-after") == Ok("5")
+  assert string.contains(
+    simulate.read_body(timeout_refresh),
+    "temporarily_unavailable",
+  )
+
+  let dispatch_502 =
+    dispatch_with_doc(
+      Ok(
+        cimd.FetchResponse(
+          status: 502,
+          content_type: "text/html",
+          cache_control: None,
+          body: <<"Bad Gateway":utf8>>,
+        ),
+      ),
+    )
+  let upstream_502_refresh =
+    simulate.request(http.Post, "/oidc/token")
+    |> simulate.form_body([
+      #("grant_type", "refresh_token"),
+      #("client_id", cid),
+      #("refresh_token", rt2),
+    ])
+    |> dispatch_502
+  assert upstream_502_refresh.status == 503
+
+  // 4. Permanent 404 takedown of the metadata document still returns 401 invalid_client!
   let dispatch_404 =
     dispatch_with_doc(
       Ok(
@@ -787,7 +827,6 @@ pub fn cimd_token_revalidates_expired_metadata_shrinks_scopes_and_handles_takedo
       ),
     )
 
-  // Refresh token rotation is blocked with 401 invalid_client when expired metadata returns 404!
   let takedown_refresh =
     simulate.request(http.Post, "/oidc/token")
     |> simulate.form_body([

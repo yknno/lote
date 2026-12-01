@@ -1038,9 +1038,24 @@ pub fn cleanup_preserves_used_auth_code_for_replay_detection_and_cleans_expired_
       None,
     )
   let assert Some(rt1) = issued2.refresh_token
-  let assert Ok(_rotated) =
+
+  // Simulate rotating rt1 just 1 second before its original 30-day expiry:
+  // rotation bumps used rt1's retention window so replay after original expiry
+  // still revokes the compromised grant before cleanup eventually prunes it!
+  let assert Ok(_) =
+    pog.query(
+      "UPDATE oidc_refresh_tokens SET expires_at = NOW() + INTERVAL '1 second' WHERE used_at IS NULL",
+    )
+    |> pog.returning(decode.dynamic)
+    |> pog.execute(tx)
+
+  let assert Ok(rotated) =
     token.rotate_refresh_token(oidc_ctx, app, rt1, None, None)
 
+  // Cleanup does NOT prematurely delete the just-rotated rt1
+  assert cleanup.run_once(tx, Some(revocations), 50) == Ok(0)
+
+  // Once the retention window itself elapses, cleanup prunes the used RT row
   let assert Ok(_) =
     pog.query(
       "UPDATE oidc_refresh_tokens SET expires_at = NOW() - INTERVAL '1 hour' WHERE used_at IS NOT NULL",
@@ -1049,6 +1064,9 @@ pub fn cleanup_preserves_used_auth_code_for_replay_detection_and_cleans_expired_
     |> pog.execute(tx)
 
   assert cleanup.run_once(tx, Some(revocations), 50) == Ok(1)
+  // Active rotated access token remains valid when not replayed
+  let assert Ok(_) =
+    token.authenticate_access_token(tx, rotated.access_token, None)
 
   pubsub.stop(revocations)
 }
