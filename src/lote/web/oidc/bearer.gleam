@@ -2,7 +2,6 @@ import gleam/http/response
 import gleam/int
 import gleam/json
 import gleam/list
-import gleam/option.{Some}
 import gleam/string
 import lote/oidc.{type Oidc, type Principal}
 import lote/oidc/scope.{type Scope}
@@ -25,7 +24,7 @@ pub const client_post_create_policy = rate_policy.post_create_client_policy
 pub const user_post_create_policy = rate_policy.post_create_user_policy
 
 /// Rate-limit tier enforced automatically by `authorize` for every `/api/*`
-/// endpoint after Bearer token verification and scope check.
+/// and `/mcp` endpoint after Bearer token verification and scope check.
 pub type ApiTier {
   Read
   Write
@@ -43,9 +42,12 @@ pub fn authorize(
   tier: ApiTier,
   next: fn(Principal) -> wisp.Response,
 ) -> wisp.Response {
-  use principal <- authenticate(req, oidc_ctx)
-  use <- require_scope_for_issuer(principal, required_scope, oidc_ctx.issuer)
-  enforce_tier_rate_limit(oidc_ctx.rate_limiter, principal, tier, fn() {
+  let meta_url = discovery_handler.resource_metadata_url(oidc_ctx.issuer)
+  use principal <- authenticate_for_resource(req, oidc_ctx, meta_url, [
+    oidc_ctx.issuer,
+  ])
+  use <- require_scope_for_resource(principal, required_scope, meta_url)
+  enforce_rate_limit(oidc_ctx.rate_limiter, principal, tier, fn() {
     next(principal)
   })
 }
@@ -55,7 +57,19 @@ pub fn authenticate(
   oidc_ctx: Oidc,
   next: fn(Principal) -> wisp.Response,
 ) -> wisp.Response {
-  let issuer = oidc_ctx.issuer
+  let meta_url = discovery_handler.resource_metadata_url(oidc_ctx.issuer)
+  authenticate_for_resource(req, oidc_ctx, meta_url, [oidc_ctx.issuer], next)
+}
+
+/// Authenticates a Bearer token against an explicit set of `accepted_audiences`
+/// and emits `resource_metadata_url` in RFC 9728 `WWW-Authenticate` challenges.
+pub fn authenticate_for_resource(
+  req: wisp.Request,
+  oidc_ctx: Oidc,
+  resource_metadata_url: String,
+  accepted_audiences: List(String),
+  next: fn(Principal) -> wisp.Response,
+) -> wisp.Response {
   let auth_headers =
     list.filter_map(req.headers, fn(header) {
       case string.lowercase(header.0) == "authorization" {
@@ -70,34 +84,35 @@ pub fn authenticate(
       case string.split_once(trimmed, " ") {
         Ok(#(scheme, rest)) ->
           case string.lowercase(scheme) == "bearer" {
-            False -> unauthorized_response(issuer)
+            False -> unauthorized_response(resource_metadata_url)
             True -> {
               let raw_token = string.trim(rest)
               case raw_token {
-                "" -> unauthorized_response(issuer)
+                "" -> unauthorized_response(resource_metadata_url)
                 _ ->
                   case token.is_valid_token_format("lote_at_", raw_token) {
-                    False -> invalid_token_response(issuer)
+                    False -> invalid_token_response(resource_metadata_url)
                     True ->
                       case
-                        token.authenticate_access_token(
+                        token.authenticate_access_token_any_audience(
                           oidc_ctx.db,
                           raw_token,
-                          Some(issuer),
+                          accepted_audiences,
                         )
                       {
                         Ok(principal) -> next(principal)
-                        Error(_) -> invalid_token_response(issuer)
+                        Error(_) ->
+                          invalid_token_response(resource_metadata_url)
                       }
                   }
               }
             }
           }
-        Error(_) -> unauthorized_response(issuer)
+        Error(_) -> unauthorized_response(resource_metadata_url)
       }
     }
 
-    _ -> unauthorized_response(issuer)
+    _ -> unauthorized_response(resource_metadata_url)
   }
 }
 
@@ -106,25 +121,25 @@ pub fn require_scope(
   required: Scope,
   next: fn() -> wisp.Response,
 ) -> wisp.Response {
-  require_scope_for_issuer(principal, required, principal.audience, next)
+  let meta_url = discovery_handler.resource_metadata_url(principal.audience)
+  require_scope_for_resource(principal, required, meta_url, next)
 }
 
-fn require_scope_for_issuer(
+pub fn require_scope_for_resource(
   principal: Principal,
   required: Scope,
-  issuer: String,
+  resource_metadata_url: String,
   next: fn() -> wisp.Response,
 ) -> wisp.Response {
   case oidc.has_scope(principal, required) {
     True -> next()
     False -> {
       let scope_str = scope.to_string(required)
-      let meta_url = discovery_handler.resource_metadata_url(issuer)
       let www_auth =
         "Bearer realm=\"lote\", error=\"insufficient_scope\", scope=\""
         <> scope_str
         <> "\", resource_metadata=\""
-        <> meta_url
+        <> resource_metadata_url
         <> "\""
 
       json.object([
@@ -138,7 +153,7 @@ fn require_scope_for_issuer(
   }
 }
 
-fn enforce_tier_rate_limit(
+pub fn enforce_rate_limit(
   limiter: Limiter,
   principal: Principal,
   tier: ApiTier,
@@ -221,8 +236,7 @@ pub fn too_many_requests(retry_after_seconds: Int) -> wisp.Response {
   |> response.set_header("retry-after", int.to_string(retry_after_seconds))
 }
 
-fn unauthorized_response(issuer: String) -> wisp.Response {
-  let meta_url = discovery_handler.resource_metadata_url(issuer)
+fn unauthorized_response(meta_url: String) -> wisp.Response {
   json.object([#("error", json.string("unauthorized"))])
   |> json.to_string
   |> wisp.json_response(401)
@@ -232,8 +246,7 @@ fn unauthorized_response(issuer: String) -> wisp.Response {
   )
 }
 
-fn invalid_token_response(issuer: String) -> wisp.Response {
-  let meta_url = discovery_handler.resource_metadata_url(issuer)
+fn invalid_token_response(meta_url: String) -> wisp.Response {
   json.object([#("error", json.string("invalid_token"))])
   |> json.to_string
   |> wisp.json_response(401)

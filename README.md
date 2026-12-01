@@ -79,6 +79,18 @@ docker run --rm -p 8080:8080 -e DATABASE_URL=postgres://... -e AUTH_ADAPTERS=pas
 | `RATE_LIMIT_ADAPTER` | レートリミットバックエンド（`memory` または `postgres`） | `PUBSUB_ADAPTER` と同じ |
 | `TRUSTED_PROXY_HOPS` | 信頼するリバースプロキシの段数（`X-Forwarded-For` 解決用） | `0` |
 
+## MCP Server
+
+Streamable HTTP トランスポートの MCP エンドポイントを `POST /mcp`（Protected Resource Metadata: `GET /.well-known/oauth-protected-resource/mcp`）で提供しています。
+
+- **対応プロトコルバージョン**: `2026-07-28`（ステートレス `_meta` / `Mcp-Method` / `Mcp-Name` 検証・`server/discover`）および `2025-11-25` / `2025-06-18` / `2025-03-26`（`initialize` ハンドシェイク互換）
+- **認可**: OAuth 2.1 Bearer トークン（CIMD・事前登録 OAuth クライアント・Subordinate Bot 対応、RFC 8707 `resource=<ISSUER_URL>/mcp` バインディングおよび `403 insufficient_scope` による Step-up 認可対応）
+- **提供ツール**:
+  - `list_posts` (`posts:read`) — 投稿一覧・カーソルページネーション取得
+  - `get_post` (`posts:read`) — UUID 指定での単一投稿取得
+  - `create_post` (`posts:write`) — 認証された個人アカウントとしての新規投稿
+  - `delete_post` (`posts:delete`) — 自分の投稿の削除
+
 ## Test
 
 ```sh

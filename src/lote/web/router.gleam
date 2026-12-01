@@ -16,6 +16,7 @@ import lote/web/components/timeline
 import lote/web/cookie_policy
 import lote/web/csrf
 import lote/web/http_rate_limit
+import lote/web/mcp/handler as mcp_handler
 import lote/web/oidc/authorize_handler
 import lote/web/oidc/discovery_handler
 import lote/web/oidc/handler as oidc_handler
@@ -157,6 +158,8 @@ pub fn handle_request_with_oidc(
       )
     _, ["oidc", ..rest] ->
       oidc_handler.handle_request(req, rest, oidc_ctx, client_ip)
+    _, ["mcp", ..rest] ->
+      mcp_handler.handle_request(req, rest, oidc_ctx, post_pubsub)
     _, ["api", "v1", "posts", ..rest] ->
       posts_handler.handle_request(req, rest, oidc_ctx, post_pubsub)
     _, ["api", ..] -> posts_handler.json_error(404, "not_found")
@@ -278,7 +281,9 @@ fn strip_issuer_oidc_prefix(
         False -> segments
         True ->
           case list.drop(segments, prefix_len) {
-            [".well-known", ..] as rest | ["oidc", ..] as rest -> rest
+            [".well-known", ..] as rest
+            | ["oidc", ..] as rest
+            | ["mcp", ..] as rest -> rest
             _ -> segments
           }
       }
@@ -293,6 +298,7 @@ fn is_cookieless_route(segments: List(String)) -> Bool {
     | ["oidc", "revoke"]
     | ["oidc", "introspect"]
     | ["oidc", "userinfo"]
+    | ["mcp", ..]
     | ["api", ..] -> True
     _ -> False
   }

@@ -1,6 +1,7 @@
 import gleam/http
 import gleam/http/response
 import gleam/json
+import gleam/list
 import gleam/option.{None}
 import gleam/uri
 import wisp
@@ -14,6 +15,7 @@ pub fn handle_well_known(
   jwks_json: String,
 ) -> wisp.Response {
   let issuer_segments = issuer_path_segments(issuer)
+  let mcp_issuer_segments = list.append(issuer_segments, ["mcp"])
 
   case segments {
     ["openid-configuration"] | ["oauth-authorization-server"] ->
@@ -32,6 +34,18 @@ pub fn handle_well_known(
     ->
       serve_discovery_doc(req, fn() { protected_resource_metadata_json(issuer) })
 
+    ["oauth-protected-resource", "mcp"] ->
+      serve_discovery_doc(req, fn() {
+        mcp_protected_resource_metadata_json(issuer)
+      })
+
+    ["oauth-protected-resource", ..tail]
+      if issuer_segments != [] && tail == mcp_issuer_segments
+    ->
+      serve_discovery_doc(req, fn() {
+        mcp_protected_resource_metadata_json(issuer)
+      })
+
     ["jwks.json"] -> serve_discovery_doc(req, fn() { jwks_json })
 
     ["jwks.json", ..tail] if tail != [] && tail == issuer_segments ->
@@ -46,6 +60,16 @@ pub fn issuer_path_segments(issuer: String) -> List(String) {
     Ok(parsed) -> uri.path_segments(parsed.path)
     Error(_) -> []
   }
+}
+
+/// Canonical resource URI of the Streamable HTTP MCP endpoint.
+pub fn mcp_resource_url(issuer: String) -> String {
+  issuer <> "/mcp"
+}
+
+/// RFC 9728 §3.1 Protected Resource Metadata URL for the MCP endpoint.
+pub fn mcp_resource_metadata_url(issuer: String) -> String {
+  resource_metadata_url(mcp_resource_url(issuer))
 }
 
 /// Constructs the RFC 9728 §3.1 Protected Resource Metadata URL by inserting
@@ -106,6 +130,23 @@ pub fn protected_resource_metadata_json(issuer: String) -> String {
         ],
         json.string,
       ),
+    ),
+    #("bearer_methods_supported", json.array(["header"], json.string)),
+  ])
+  |> json.to_string
+}
+
+/// RFC 9728 Protected Resource Metadata document specifically for `/mcp`.
+/// Advertises only MCP resource scopes so minimal CIMD clients (without
+/// `refresh_token` in `grant_types`) can request `scopes_supported` directly
+/// per the MCP Scope Selection Strategy without triggering `invalid_scope`.
+pub fn mcp_protected_resource_metadata_json(issuer: String) -> String {
+  json.object([
+    #("resource", json.string(mcp_resource_url(issuer))),
+    #("authorization_servers", json.array([issuer], json.string)),
+    #(
+      "scopes_supported",
+      json.array(["posts:read", "posts:write", "posts:delete"], json.string),
     ),
     #("bearer_methods_supported", json.array(["header"], json.string)),
   ])
