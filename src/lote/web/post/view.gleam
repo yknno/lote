@@ -1,6 +1,6 @@
 import gleam/option.{type Option, None, Some}
 import gleam/string
-import lote/db/post_repo.{type PostRow}
+import lote/db/post_repo.{type PostRow, type PostVia, PostVia}
 import lote/web/csrf
 import lote/web/time as web_time
 import lustre/attribute
@@ -106,12 +106,17 @@ pub fn show_page(
             html.main([attribute.class("px-4 py-6")], [
               html.article([], [
                 html.div(
-                  [attribute.class("flex items-baseline gap-2 text-xs")],
+                  [
+                    attribute.class(
+                      "flex flex-wrap items-baseline gap-2 text-xs",
+                    ),
+                  ],
                   [
                     html.span(
                       [attribute.class("font-semibold text-neutral-950")],
                       [html.text(post.author_name)],
                     ),
+                    via_badge(post.via),
                     web_time.lote_time(
                       post.created_at,
                       "ml-auto shrink-0 font-mono text-xs text-neutral-400 tabular-nums",
@@ -149,6 +154,43 @@ pub fn show_page(
     |> element.to_document_string
 
   wisp.html_response(doc, 200)
+}
+
+fn via_badge(via: Option(PostVia)) -> element.Element(Nil) {
+  case via {
+    None -> element.none()
+    Some(PostVia(kind:, label:)) -> {
+      let kind_el =
+        html.span(
+          [
+            attribute.class(
+              "border border-neutral-300 bg-neutral-50 px-1 py-px font-mono text-[10px] font-medium text-neutral-600",
+            ),
+          ],
+          [html.text(post_repo.via_kind_to_string(kind))],
+        )
+
+      case label {
+        None -> kind_el
+        Some(lbl) ->
+          html.span(
+            [attribute.class("inline-flex min-w-0 items-baseline gap-1")],
+            [
+              kind_el,
+              html.span(
+                [
+                  attribute.title(lbl),
+                  attribute.class(
+                    "max-w-48 truncate font-mono text-[11px] text-neutral-500",
+                  ),
+                ],
+                [html.bdi([], [html.text(lbl)])],
+              ),
+            ],
+          )
+      }
+    }
+  }
 }
 
 fn truncate(text: String, max_len: Int) -> String {

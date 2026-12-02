@@ -3,6 +3,7 @@ import gleam/dynamic/decode
 import gleam/erlang/atom.{type Atom}
 import gleam/erlang/process
 import gleam/list
+import gleam/option.{None}
 import gleam/otp/static_supervisor as supervisor
 import gleam/string
 import gleam/time/duration
@@ -125,6 +126,7 @@ pub fn post_event_codec_uses_compact_id_only_payloads_test() {
         1_732_250_000,
         123_456_789,
       ),
+      via: None,
     )
 
   let encoded_created = timeline.encode_post_event(timeline.Created(post))
@@ -177,6 +179,7 @@ pub fn postgres_adapter_delivers_events_across_multiple_pubsub_instances_via_lis
       author_name: author.name,
       body: created_row.body,
       created_at: created_row.created_at,
+      via: created_row.via,
     )
 
   // Start two independent Postgres-backed PubSub instances simulating two containers

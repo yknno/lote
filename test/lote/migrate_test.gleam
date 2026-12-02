@@ -7,8 +7,8 @@ pub fn migrate_config_reads_migration_files_from_lote_priv_test() {
   let names = list.map(migrations, fn(m) { m.name })
   // First and most recent migrations are both found in priv/migrations
   assert list.contains(names, "create_posts")
-  assert list.contains(names, "hash_session_ids")
-  assert list.length(migrations) >= 12
+  assert list.contains(names, "add_posts_via_attribution")
+  assert list.length(migrations) >= 13
 }
 
 pub fn migrate_apply_all_is_a_no_op_on_an_up_to_date_database_test() {

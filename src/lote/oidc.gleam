@@ -3,7 +3,9 @@ import gleam/option.{type Option, None, Some}
 import gleam/set.{type Set}
 import lote/auth.{type Auth}
 import lote/auth/user.{type AuthUser}
+import lote/db/post_repo.{type PostVia, PostVia}
 import lote/oidc/cimd
+import lote/oidc/client
 import lote/oidc/jwt
 import lote/oidc/scope.{type Scope}
 import lote/rate_limit.{type Limiter}
@@ -28,10 +30,35 @@ pub type Principal {
     user: AuthUser,
     sub: String,
     client_id: String,
+    client_kind: client.Kind,
+    client_visibility: client.Visibility,
+    client_name: String,
     grant_public_id: String,
     scopes: Set(Scope),
     audience: String,
   )
+}
+
+pub type PostChannel {
+  ApiChannel
+  McpChannel
+}
+
+pub fn post_via(principal: Principal, channel: PostChannel) -> PostVia {
+  let kind = case channel, principal.client_kind {
+    McpChannel, _ -> post_repo.ViaMcp
+    ApiChannel, client.SubordinateBot -> post_repo.ViaBot
+    ApiChannel, _ -> post_repo.ViaApp
+  }
+
+  let label = case principal.client_kind, principal.client_visibility {
+    client.Cimd, _ -> cimd.client_id_authority(principal.client_id)
+    client.SubordinateBot, _ -> None
+    _, client.Public -> Some(principal.client_name)
+    _, client.Private -> None
+  }
+
+  PostVia(kind:, label:)
 }
 
 pub fn new(
