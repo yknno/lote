@@ -2,12 +2,13 @@ import gleam/dict
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
-import gleam/set
+import gleam/result
+import gleam/set.{type Set}
 import gleam/string
 import lote/auth/user.{type AuthUser}
 import lote/oidc/client
 import lote/oidc/grant.{type ConsentInfo, type GrantInfo}
-import lote/oidc/scope
+import lote/oidc/scope.{type Scope}
 import lote/web/csrf
 import lote/web/time as web_time
 import lustre/attribute
@@ -24,6 +25,12 @@ pub fn index_page(
   let active_consent_ids =
     list.fold(active_grants, set.new(), fn(acc, g) {
       set.insert(acc, g.consent_public_id)
+    })
+
+  let active_scopes_by_consent =
+    list.fold(active_grants, dict.new(), fn(acc, g) {
+      let prev = dict.get(acc, g.consent_public_id) |> result.unwrap(set.new())
+      dict.insert(acc, g.consent_public_id, set.union(prev, g.scopes))
     })
 
   let app_consents =
@@ -66,7 +73,12 @@ pub fn index_page(
             "divide-y divide-neutral-200 border-y border-neutral-200",
           ),
         ],
-        list.map(app_consents, consent_row(_, csrf_token)),
+        list.map(app_consents, fn(c) {
+          let grant_scopes =
+            dict.get(active_scopes_by_consent, c.public_id)
+            |> result.unwrap(set.new())
+          consent_row(c, set.union(c.scopes, grant_scopes), csrf_token)
+        }),
       )
   }
 
@@ -239,8 +251,12 @@ pub fn index_page(
   wisp.html_response(doc, 200)
 }
 
-fn consent_row(c: ConsentInfo, csrf_token: String) -> element.Element(Nil) {
-  let scope_str = scope.format_space_delimited(c.scopes)
+fn consent_row(
+  c: ConsentInfo,
+  display_scopes: Set(Scope),
+  csrf_token: String,
+) -> element.Element(Nil) {
+  let scope_str = scope.format_space_delimited(display_scopes)
 
   html.li([attribute.class("py-3.5")], [
     html.div([attribute.class("flex items-center justify-between gap-2")], [

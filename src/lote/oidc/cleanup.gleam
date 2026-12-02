@@ -106,6 +106,10 @@ fn delete_batches(
         None -> Nil
       }
 
+      use deleted_consents <- result.try(delete_orphaned_empty_consents(
+        db,
+        batch_limit,
+      ))
       use deleted_cimd <- result.try(delete_expired_unused_cimd_clients(
         db,
         batch_limit,
@@ -117,6 +121,7 @@ fn delete_batches(
         + deleted_access
         + deleted_refresh
         + deleted_grants
+        + deleted_consents
         + deleted_cimd
       let total = acc_deleted + batch_total
 
@@ -125,6 +130,7 @@ fn delete_batches(
         || deleted_access >= batch_limit
         || deleted_refresh >= batch_limit
         || deleted_grants >= batch_limit
+        || deleted_consents >= batch_limit
         || deleted_cimd >= batch_limit
 
       case has_more {
@@ -205,6 +211,35 @@ fn delete_expired_grants(
   |> pog.returning(decoder)
   |> pog.execute(db)
   |> result.map(fn(returned) { returned.rows })
+}
+
+/// Removes empty `oidc_consents` shells created via `ensure_consent_row` for
+/// non-default resource audiences (such as `/mcp`) once all child grants have
+/// expired and a 5-minute grace window has elapsed to protect in-flight
+/// `/oidc/authorize` approvals.
+fn delete_orphaned_empty_consents(
+  db: pog.Connection,
+  batch_limit: Int,
+) -> Result(Int, pog.QueryError) {
+  pog.query(
+    "DELETE FROM oidc_consents
+    WHERE id IN (
+      SELECT con.id
+      FROM oidc_consents con
+      INNER JOIN oidc_clients c ON c.id = con.client_ref_id
+      WHERE cardinality(con.scopes) = 0
+        AND c.kind <> 'subordinate_bot'
+        AND con.updated_at <= NOW() - INTERVAL '5 minutes'
+        AND NOT EXISTS (
+          SELECT 1 FROM oidc_grants g WHERE g.consent_id = con.id
+        )
+      LIMIT $1
+    )",
+  )
+  |> pog.parameter(pog.int(batch_limit))
+  |> pog.returning(decode.dynamic)
+  |> pog.execute(db)
+  |> result.map(fn(returned) { returned.count })
 }
 
 fn delete_expired_unused_cimd_clients(

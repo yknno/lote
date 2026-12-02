@@ -96,7 +96,7 @@ pub fn ensure_consent_row(
     "INSERT INTO oidc_consents (user_id, client_ref_id, scopes)
     VALUES ($1, $2, '{}')
     ON CONFLICT (user_id, client_ref_id) DO UPDATE
-    SET user_id = EXCLUDED.user_id
+    SET updated_at = NOW()
     RETURNING id, public_id"
 
   let decoder = {
