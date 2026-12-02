@@ -972,6 +972,9 @@ fn authenticate_access_token_internal(
             g.id AS grant_id,
             g.public_id AS grant_public_id,
             c.client_id,
+            c.kind AS client_kind,
+            c.visibility AS client_visibility,
+            c.name AS client_name,
             u.id AS user_id,
             u.name AS user_name,
             u.public_id AS user_public_id
@@ -1011,26 +1014,51 @@ fn authenticate_access_token_internal(
           user_name,
           user_public_id,
           client_id,
+          client_kind,
+          client_visibility,
+          client_name,
           grant_public_id,
           scopes,
           audience,
           token_hash
         FROM matched"
 
+      let kind_decoder = {
+        use raw <- decode.then(decode.string)
+        case client.kind_from_string(raw) {
+          Ok(k) -> decode.success(k)
+          Error(_) -> decode.failure(client.SubordinateBot, "Kind")
+        }
+      }
+
+      let visibility_decoder = {
+        use raw <- decode.then(decode.string)
+        case client.visibility_from_string(raw) {
+          Ok(v) -> decode.success(v)
+          Error(_) -> decode.failure(client.Private, "Visibility")
+        }
+      }
+
       let decoder = {
         use uid <- decode.field(0, decode.int)
         use uname <- decode.field(1, decode.string)
         use sub <- decode.field(2, uuid.decoder())
         use client_id <- decode.field(3, decode.string)
-        use grant_public_id <- decode.field(4, uuid.decoder())
-        use scopes <- decode.field(5, scopes_decoder())
-        use audience <- decode.field(6, decode.string)
-        use stored_hash <- decode.field(7, decode.bit_array)
+        use client_kind <- decode.field(4, kind_decoder)
+        use client_visibility <- decode.field(5, visibility_decoder)
+        use client_name <- decode.field(6, decode.string)
+        use grant_public_id <- decode.field(7, uuid.decoder())
+        use scopes <- decode.field(8, scopes_decoder())
+        use audience <- decode.field(9, decode.string)
+        use stored_hash <- decode.field(10, decode.bit_array)
         decode.success(#(
           Principal(
             user: AuthUser(id: uid, name: uname),
             sub:,
             client_id:,
+            client_kind:,
+            client_visibility:,
+            client_name:,
             grant_public_id:,
             scopes:,
             audience:,
@@ -1178,6 +1206,9 @@ pub fn introspect_raw_token(
           user: AuthUser(id: uid, name: uname),
           sub:,
           client_id:,
+          client_kind: client.kind,
+          client_visibility: client.visibility,
+          client_name: client.name,
           grant_public_id:,
           scopes:,
           audience:,

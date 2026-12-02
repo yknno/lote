@@ -1046,8 +1046,11 @@ fn execute_create_post(
 
   case parsed {
     Error(err_msg) -> tool_error_response(era, rpc_id, err_msg)
-    Ok(raw_body) ->
-      case post_repo.create(oidc_ctx.db, principal.user.id, raw_body) {
+    Ok(raw_body) -> {
+      let via = Some(oidc.post_via(principal, oidc.McpChannel))
+      case
+        post_repo.create_with_via(oidc_ctx.db, principal.user.id, raw_body, via)
+      {
         Ok(created) -> {
           pubsub.publish(
             post_pubsub,
@@ -1057,6 +1060,7 @@ fn execute_create_post(
               author_name: principal.user.name,
               body: created.body,
               created_at: created.created_at,
+              via: created.via,
             )),
           )
 
@@ -1069,6 +1073,7 @@ fn execute_create_post(
                   principal.user.name,
                   created.body,
                   created.created_at,
+                  created.via,
                 ),
               ),
             ])
@@ -1105,6 +1110,7 @@ fn execute_create_post(
             None,
           )
       }
+    }
   }
 }
 
@@ -1152,6 +1158,50 @@ fn execute_delete_post(
 // ---------------------------------------------------------------------------
 
 fn tool_definitions(era: ProtocolEra) -> List(json.Json) {
+  let via_schema =
+    json.object([
+      #(
+        "anyOf",
+        json.array(
+          [
+            json.object([#("type", json.string("null"))]),
+            json.object([
+              #("type", json.string("object")),
+              #(
+                "properties",
+                json.object([
+                  #(
+                    "kind",
+                    json.object([
+                      #("type", json.string("string")),
+                      #("enum", json.array(["bot", "app", "mcp"], json.string)),
+                    ]),
+                  ),
+                  #(
+                    "label",
+                    json.object([
+                      #(
+                        "anyOf",
+                        json.array(
+                          [
+                            json.object([#("type", json.string("string"))]),
+                            json.object([#("type", json.string("null"))]),
+                          ],
+                          fn(x) { x },
+                        ),
+                      ),
+                    ]),
+                  ),
+                ]),
+              ),
+              #("required", json.array(["kind", "label"], json.string)),
+            ]),
+          ],
+          fn(x) { x },
+        ),
+      ),
+    ])
+
   let post_schema =
     json.object([
       #("type", json.string("object")),
@@ -1162,11 +1212,15 @@ fn tool_definitions(era: ProtocolEra) -> List(json.Json) {
           #("author_name", json.object([#("type", json.string("string"))])),
           #("body", json.object([#("type", json.string("string"))])),
           #("created_at", json.object([#("type", json.string("string"))])),
+          #("via", via_schema),
         ]),
       ),
       #(
         "required",
-        json.array(["id", "author_name", "body", "created_at"], json.string),
+        json.array(
+          ["id", "author_name", "body", "created_at", "via"],
+          json.string,
+        ),
       ),
     ])
 
@@ -1467,7 +1521,7 @@ fn tool_error_response(
 }
 
 fn encode_post_row(row: PostRow) -> json.Json {
-  encode_post_fields(row.id, row.author_name, row.body, row.created_at)
+  encode_post_fields(row.id, row.author_name, row.body, row.created_at, row.via)
 }
 
 fn encode_post_fields(
@@ -1475,6 +1529,7 @@ fn encode_post_fields(
   author_name: String,
   body: String,
   created_at: Timestamp,
+  via: Option(post_repo.PostVia),
 ) -> json.Json {
   json.object([
     #("id", json.string(id)),
@@ -1484,6 +1539,7 @@ fn encode_post_fields(
       "created_at",
       json.string(timestamp.to_rfc3339(created_at, calendar.utc_offset)),
     ),
+    #("via", post_repo.encode_via(via)),
   ])
 }
 

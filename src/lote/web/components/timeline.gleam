@@ -10,7 +10,7 @@ import gleam/set.{type Set}
 import gleam/string
 import gleam/time/timestamp.{type Timestamp}
 import lote/auth/user.{type AuthUser}
-import lote/db/post_repo
+import lote/db/post_repo.{type PostVia, PostVia}
 import lote/rate_limit.{type Limiter}
 import lote/realtime/pubsub.{type PubSub}
 import lote/web/client_ip
@@ -37,6 +37,7 @@ pub type Post {
     author_name: String,
     body: String,
     created_at: Timestamp,
+    via: Option(PostVia),
   )
 }
 
@@ -105,6 +106,7 @@ pub fn decode_post_event(
               author_name: row.author_name,
               body: row.body,
               created_at: row.created_at,
+              via: row.via,
             )),
           )
         Ok(None) -> Error(Nil)
@@ -208,6 +210,7 @@ fn row_to_post(row: post_repo.PostRow) -> Post {
     author_name: row.author_name,
     body: row.body,
     created_at: row.created_at,
+    via: row.via,
   )
 }
 
@@ -481,6 +484,7 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
                               author_name: auth_user.name,
                               body: row.body,
                               created_at: row.created_at,
+                              via: row.via,
                             )
                           let #(newer, reloaded) = case head_id {
                             Some(after_id) ->
@@ -1306,7 +1310,7 @@ fn post_row(
   confirming_delete: Option(String),
 ) -> Element(Msg) {
   html.li([attribute.class("px-4 py-3 hover:bg-neutral-50/70")], [
-    html.div([attribute.class("flex items-baseline gap-2 text-xs")], [
+    html.div([attribute.class("flex flex-wrap items-baseline gap-2 text-xs")], [
       html.span([attribute.class("font-semibold text-neutral-950")], [
         html.text(post.author_name),
       ]),
@@ -1320,6 +1324,7 @@ fn post_row(
         ],
         [html.text("#" <> short_id(post.id))],
       ),
+      via_badge(post.via),
       web_time.lote_time(
         post.created_at,
         "ml-auto shrink-0 font-mono text-xs text-neutral-400 tabular-nums",
@@ -1335,6 +1340,43 @@ fn post_row(
       [html.text(post.body)],
     ),
   ])
+}
+
+fn via_badge(via: Option(PostVia)) -> Element(Msg) {
+  case via {
+    None -> element.none()
+    Some(PostVia(kind:, label:)) -> {
+      let kind_el =
+        html.span(
+          [
+            attribute.class(
+              "border border-neutral-300 bg-neutral-50 px-1 py-px font-mono text-[10px] font-medium text-neutral-600",
+            ),
+          ],
+          [html.text(post_repo.via_kind_to_string(kind))],
+        )
+
+      case label {
+        None -> kind_el
+        Some(lbl) ->
+          html.span(
+            [attribute.class("inline-flex min-w-0 items-baseline gap-1")],
+            [
+              kind_el,
+              html.span(
+                [
+                  attribute.title(lbl),
+                  attribute.class(
+                    "max-w-40 truncate font-mono text-[11px] text-neutral-500",
+                  ),
+                ],
+                [html.bdi([], [html.text(lbl)])],
+              ),
+            ],
+          )
+      }
+    }
+  }
 }
 
 fn delete_controls(

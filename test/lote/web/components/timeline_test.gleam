@@ -76,6 +76,7 @@ fn to_timeline_post(
     author_name: author.name,
     body: row.body,
     created_at: row.created_at,
+    via: row.via,
   )
 }
 

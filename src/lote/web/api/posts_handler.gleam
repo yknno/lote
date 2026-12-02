@@ -111,7 +111,11 @@ fn handle_create(
 
   use raw_body <- require_json_body(req, body_decoder)
 
-  case post_repo.create(oidc_ctx.db, principal.user.id, raw_body) {
+  let via = Some(oidc.post_via(principal, oidc.ApiChannel))
+
+  case
+    post_repo.create_with_via(oidc_ctx.db, principal.user.id, raw_body, via)
+  {
     Ok(created) -> {
       pubsub.publish(
         post_pubsub,
@@ -121,6 +125,7 @@ fn handle_create(
           author_name: principal.user.name,
           body: created.body,
           created_at: created.created_at,
+          via: created.via,
         )),
       )
 
@@ -132,6 +137,7 @@ fn handle_create(
             principal.user.name,
             created.body,
             created.created_at,
+            created.via,
           ),
         ),
       ])
@@ -256,7 +262,7 @@ fn has_json_content_type(req: wisp.Request) -> Bool {
 }
 
 fn encode_post_row(row: PostRow) -> json.Json {
-  encode_post_fields(row.id, row.author_name, row.body, row.created_at)
+  encode_post_fields(row.id, row.author_name, row.body, row.created_at, row.via)
 }
 
 fn encode_post_fields(
@@ -264,6 +270,7 @@ fn encode_post_fields(
   author_name: String,
   body: String,
   created_at: Timestamp,
+  via: Option(post_repo.PostVia),
 ) -> json.Json {
   json.object([
     #("id", json.string(id)),
@@ -273,6 +280,7 @@ fn encode_post_fields(
       "created_at",
       json.string(timestamp.to_rfc3339(created_at, calendar.utc_offset)),
     ),
+    #("via", post_repo.encode_via(via)),
   ])
 }
 
