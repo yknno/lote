@@ -948,7 +948,7 @@ pub fn mcp_tools_crud_step_up_scope_pubsub_and_ownership_test() {
       decode.list(decode.at(["name"], decode.string)),
     )
   assert json.parse(simulate.read_body(list_tools_resp), tool_names_decoder)
-    == Ok(["list_posts", "get_post", "create_post", "delete_post"])
+    == Ok(["list_posts", "get_post", "create_post", "delete_post", "get_me"])
 
   // 2. create_post publishes post attributed to Alice and broadcasts PubSub
   let create_resp =

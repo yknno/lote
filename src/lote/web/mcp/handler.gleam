@@ -922,6 +922,32 @@ fn handle_tools_call(
               )
             }
 
+            "get_me" -> {
+              case
+                oidc.has_scope(principal, scope.OpenId)
+                || oidc.has_scope(principal, scope.Profile)
+                || oidc.has_scope(principal, scope.PostsRead)
+                || oidc.has_scope(principal, scope.PostsWrite)
+                || oidc.has_scope(principal, scope.PostsDelete)
+              {
+                False ->
+                  bearer.require_scope_for_resource(
+                    principal,
+                    scope.PostsRead,
+                    mcp_meta_url,
+                    fn() { wisp.internal_server_error() },
+                  )
+                True -> {
+                  use <- bearer.enforce_rate_limit(
+                    oidc_ctx.rate_limiter,
+                    principal,
+                    bearer.Read,
+                  )
+                  execute_get_me(era, rpc_id, args, principal)
+                }
+              }
+            }
+
             _ ->
               bearer.enforce_rate_limit(
                 oidc_ctx.rate_limiter,
@@ -940,6 +966,46 @@ fn handle_tools_call(
           }
         }
       }
+  }
+}
+
+fn execute_get_me(
+  era: ProtocolEra,
+  rpc_id: RpcId,
+  args: Dict(String, Dynamic),
+  principal: Principal,
+) -> wisp.Response {
+  case ensure_only_allowed_keys(args, []) {
+    Error(err_msg) -> tool_error_response(era, rpc_id, err_msg)
+    Ok(Nil) -> {
+      let name = case
+        oidc.has_scope(principal, scope.Profile)
+        || oidc.has_scope(principal, scope.PostsRead)
+        || oidc.has_scope(principal, scope.PostsWrite)
+        || oidc.has_scope(principal, scope.PostsDelete)
+      {
+        True -> Some(principal.user.name)
+        False -> None
+      }
+
+      let structured =
+        json.object([
+          #(
+            "user",
+            json.object([
+              #("sub", json.string(principal.sub)),
+              #("name", json.nullable(name, json.string)),
+            ]),
+          ),
+          #("client_id", json.string(principal.client_id)),
+          #(
+            "scopes",
+            json.array(scope.to_sorted_strings(principal.scopes), json.string),
+          ),
+        ])
+
+      tool_success_response(era, rpc_id, structured)
+    }
   }
 }
 
@@ -1394,6 +1460,63 @@ fn tool_definitions(era: ProtocolEra) -> List(json.Json) {
         #("required", json.array(["deleted", "id"], json.string)),
       ]),
       tool_annotations(False, True, True),
+    ),
+    build_tool_def(
+      era,
+      "get_me",
+      "Get Current Account",
+      "Return the authenticated personal account identity (sub and display name), client_id, and granted token scopes without requiring OpenID Connect scopes.",
+      json.object([
+        #("type", json.string("object")),
+        #("properties", json.object([])),
+        #("additionalProperties", json.bool(False)),
+      ]),
+      json.object([
+        #("type", json.string("object")),
+        #(
+          "properties",
+          json.object([
+            #(
+              "user",
+              json.object([
+                #("type", json.string("object")),
+                #(
+                  "properties",
+                  json.object([
+                    #("sub", json.object([#("type", json.string("string"))])),
+                    #(
+                      "name",
+                      json.object([
+                        #(
+                          "anyOf",
+                          json.array(
+                            [
+                              json.object([#("type", json.string("string"))]),
+                              json.object([#("type", json.string("null"))]),
+                            ],
+                            fn(x) { x },
+                          ),
+                        ),
+                      ]),
+                    ),
+                  ]),
+                ),
+                #("required", json.array(["sub", "name"], json.string)),
+              ]),
+            ),
+            #("client_id", json.object([#("type", json.string("string"))])),
+            #(
+              "scopes",
+              json.object([
+                #("type", json.string("array")),
+                #("items", json.object([#("type", json.string("string"))])),
+              ]),
+            ),
+          ]),
+        ),
+        #("required", json.array(["user", "client_id", "scopes"], json.string)),
+      ]),
+      tool_annotations(True, False, True),
     ),
   ]
 }
