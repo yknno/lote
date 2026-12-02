@@ -512,9 +512,33 @@ fn revalidate_existing_cimd_client(
         Ok(Ok(refreshed_client)) -> ClientAuthenticated(refreshed_client, None)
         Ok(Error(cimd.DatabaseError)) ->
           ClientAuthRejected(oauth_error(500, "server_error", None))
-        Ok(Error(_)) -> ClientAuthRejected(invalid_client_response())
+        Ok(Error(err)) ->
+          case is_transient_cimd_error(err) {
+            True ->
+              ClientAuthRejected(
+                oauth_error(
+                  503,
+                  "temporarily_unavailable",
+                  Some("Client metadata temporarily unavailable"),
+                )
+                |> response.set_header("retry-after", "5"),
+              )
+            False -> ClientAuthRejected(invalid_client_response())
+          }
       }
     }
+  }
+}
+
+fn is_transient_cimd_error(err: cimd.CimdError) -> Bool {
+  case err {
+    cimd.FetchFailed(cimd.DnsError(_))
+    | cimd.FetchFailed(cimd.TlsOrConnectError(_))
+    | cimd.FetchFailed(cimd.Timeout) -> True
+    cimd.UnexpectedStatus(status)
+      if status == 429 || { status >= 500 && status <= 599 }
+    -> True
+    _ -> False
   }
 }
 

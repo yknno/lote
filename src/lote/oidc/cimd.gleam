@@ -711,7 +711,11 @@ fn validate_doc_scopes(
 
   use base_scopes <- result.try(base_result)
   let effective = case allows_refresh {
-    True -> base_scopes
+    True ->
+      case set.is_empty(base_scopes) {
+        True -> base_scopes
+        False -> set.insert(base_scopes, scope.OfflineAccess)
+      }
     False -> set.delete(base_scopes, scope.OfflineAccess)
   }
 
