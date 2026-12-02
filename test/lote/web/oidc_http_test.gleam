@@ -532,7 +532,7 @@ pub fn oidc_token_client_credentials_auth_methods_origin_cookies_scopes_and_audi
   assert encoded_id != bot.client.client_id
   assert encoded_sec != bot.secret.secret
 
-  let basic_encoded_resp =
+  let basic_cross_origin_resp =
     simulate.request(http.Post, "/oidc/token")
     |> request.set_header(
       "authorization",
@@ -543,6 +543,21 @@ pub fn oidc_token_client_credentials_auth_methods_origin_cookies_scopes_and_audi
       ),
     )
     |> request.set_header("origin", "https://external-mcp.example")
+    |> simulate.form_body([#("grant_type", "client_credentials")])
+    |> dispatch
+  assert basic_cross_origin_resp.status == 403
+  assert_no_store_pragma(basic_cross_origin_resp)
+
+  let basic_encoded_resp =
+    simulate.request(http.Post, "/oidc/token")
+    |> request.set_header(
+      "authorization",
+      "basic "
+        <> bit_array.base64_encode(
+        <<{ encoded_id <> ":" <> encoded_sec }:utf8>>,
+        True,
+      ),
+    )
     |> request.set_header("cookie", "lote_session=should_be_stripped")
     |> simulate.form_body([#("grant_type", "client_credentials")])
     |> dispatch
@@ -1262,10 +1277,19 @@ pub fn api_v1_posts_crud_scopes_pagination_realtime_and_privilege_separation_tes
     decode.success(post)
   }
 
-  let create1_resp =
+  let cross_origin_bot_create =
     simulate.request(http.Post, "/api/v1/posts")
     |> request.set_header("authorization", "bearer " <> rw_token)
     |> request.set_header("origin", "https://bot-worker.example")
+    |> simulate.json_body(
+      json.object([#("body", json.string("Blocked cross-origin bot post"))]),
+    )
+    |> dispatch
+  assert cross_origin_bot_create.status == 403
+
+  let create1_resp =
+    simulate.request(http.Post, "/api/v1/posts")
+    |> request.set_header("authorization", "bearer " <> rw_token)
     |> request.set_header("cookie", "lote_session=ignored")
     |> simulate.json_body(
       json.object([#("body", json.string("First API post"))]),

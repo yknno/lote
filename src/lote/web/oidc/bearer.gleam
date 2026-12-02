@@ -2,11 +2,13 @@ import gleam/http/response
 import gleam/int
 import gleam/json
 import gleam/list
+import gleam/option.{Some}
 import gleam/string
 import lote/oidc.{type Oidc, type Principal}
 import lote/oidc/scope.{type Scope}
 import lote/oidc/token
 import lote/rate_limit.{type Limiter, type Policy}
+import lote/web/cors
 import lote/web/oidc/discovery_handler
 import lote/web/rate_policy
 import wisp
@@ -70,50 +72,100 @@ pub fn authenticate_for_resource(
   accepted_audiences: List(String),
   next: fn(Principal) -> wisp.Response,
 ) -> wisp.Response {
-  let auth_headers =
-    list.filter_map(req.headers, fn(header) {
-      case string.lowercase(header.0) == "authorization" {
-        True -> Ok(header.1)
-        False -> Error(Nil)
-      }
-    })
+  authenticate_for_resource_with_origin_rejection(
+    req,
+    oidc_ctx,
+    resource_metadata_url,
+    accepted_audiences,
+    forbidden_origin_response,
+    next,
+  )
+}
 
-  case auth_headers {
-    [raw_auth] -> {
-      let trimmed = string.trim(raw_auth)
-      case string.split_once(trimmed, " ") {
-        Ok(#(scheme, rest)) ->
-          case string.lowercase(scheme) == "bearer" {
-            False -> unauthorized_response(resource_metadata_url)
-            True -> {
-              let raw_token = string.trim(rest)
-              case raw_token {
-                "" -> unauthorized_response(resource_metadata_url)
-                _ ->
-                  case token.is_valid_token_format("lote_at_", raw_token) {
-                    False -> invalid_token_response(resource_metadata_url)
-                    True ->
-                      case
-                        token.authenticate_access_token_any_audience(
-                          oidc_ctx.db,
-                          raw_token,
-                          accepted_audiences,
-                        )
-                      {
-                        Ok(principal) -> next(principal)
-                        Error(_) ->
-                          invalid_token_response(resource_metadata_url)
+pub fn authenticate_for_resource_with_origin_rejection(
+  req: wisp.Request,
+  oidc_ctx: Oidc,
+  resource_metadata_url: String,
+  accepted_audiences: List(String),
+  on_rejected_origin: fn() -> wisp.Response,
+  next: fn(Principal) -> wisp.Response,
+) -> wisp.Response {
+  let origin_check = cors.inspect_origin(req)
+  case origin_check {
+    cors.RejectedOrigin -> on_rejected_origin()
+    _ -> {
+      let decorate = fn(resp) {
+        cors.attach_cors_headers(
+          resp,
+          origin_check,
+          Some(cors.exposed_api_headers),
+        )
+      }
+
+      let auth_headers =
+        list.filter_map(req.headers, fn(header) {
+          case string.lowercase(header.0) == "authorization" {
+            True -> Ok(header.1)
+            False -> Error(Nil)
+          }
+        })
+
+      case auth_headers {
+        [raw_auth] -> {
+          let trimmed = string.trim(raw_auth)
+          case string.split_once(trimmed, " ") {
+            Ok(#(scheme, rest)) ->
+              case string.lowercase(scheme) == "bearer" {
+                False -> decorate(unauthorized_response(resource_metadata_url))
+                True -> {
+                  let raw_token = string.trim(rest)
+                  case raw_token {
+                    "" -> decorate(unauthorized_response(resource_metadata_url))
+                    _ ->
+                      case token.is_valid_token_format("lote_at_", raw_token) {
+                        False ->
+                          decorate(invalid_token_response(resource_metadata_url))
+                        True ->
+                          case
+                            token.authenticate_access_token_any_audience(
+                              oidc_ctx.db,
+                              raw_token,
+                              accepted_audiences,
+                            )
+                          {
+                            Ok(principal) ->
+                              case
+                                cors.principal_allows_origin(
+                                  principal,
+                                  origin_check,
+                                )
+                              {
+                                False -> on_rejected_origin()
+                                True -> decorate(next(principal))
+                              }
+                            Error(_) ->
+                              decorate(invalid_token_response(
+                                resource_metadata_url,
+                              ))
+                          }
                       }
                   }
+                }
               }
-            }
+            Error(_) -> decorate(unauthorized_response(resource_metadata_url))
           }
-        Error(_) -> unauthorized_response(resource_metadata_url)
+        }
+
+        _ -> decorate(unauthorized_response(resource_metadata_url))
       }
     }
-
-    _ -> unauthorized_response(resource_metadata_url)
   }
+}
+
+fn forbidden_origin_response() -> wisp.Response {
+  json.object([#("error", json.string("invalid_origin"))])
+  |> json.to_string
+  |> wisp.json_response(403)
 }
 
 pub fn require_scope(

@@ -19,9 +19,9 @@ import lote/oidc.{type Oidc, type Principal}
 import lote/oidc/scope
 import lote/realtime/pubsub.{type PubSub}
 import lote/web/components/timeline
+import lote/web/cors
 import lote/web/oidc/bearer
 import lote/web/oidc/discovery_handler
-import lote/web/origin
 import wisp
 
 pub const modern_protocol_version = "2026-07-28"
@@ -103,32 +103,26 @@ pub fn handle_request(
   post_pubsub: PubSub(timeline.PostEvent),
 ) -> wisp.Response {
   case segments {
-    [] -> {
-      use <- require_valid_origin_if_present(req)
+    [] ->
       case req.method {
+        http.Options ->
+          case
+            cors.preflight_response(
+              cors.inspect_origin(req),
+              "POST, OPTIONS",
+              "authorization, content-type, accept, mcp-protocol-version, mcp-method, mcp-name",
+            )
+          {
+            Ok(preflight) -> preflight
+            Error(Nil) -> forbidden_origin_response()
+          }
         http.Post -> handle_post(req, oidc_ctx, post_pubsub)
         _ -> method_not_allowed_post()
       }
-    }
     _ ->
       json.object([#("error", json.string("not_found"))])
       |> json.to_string
       |> wisp.json_response(404)
-  }
-}
-
-fn require_valid_origin_if_present(
-  req: wisp.Request,
-  next: fn() -> wisp.Response,
-) -> wisp.Response {
-  case lookup_single_header(req, "origin") {
-    HeaderMissing -> next()
-    HeaderSingle(_) ->
-      case origin.verify_same_origin(req) {
-        True -> next()
-        False -> forbidden_origin_response()
-      }
-    HeaderDuplicate -> forbidden_origin_response()
   }
 }
 
@@ -158,11 +152,12 @@ fn handle_post(
   let mcp_meta_url =
     discovery_handler.mcp_resource_metadata_url(oidc_ctx.issuer)
 
-  use principal <- bearer.authenticate_for_resource(
+  use principal <- bearer.authenticate_for_resource_with_origin_rejection(
     req,
     oidc_ctx,
     mcp_meta_url,
     [mcp_url, oidc_ctx.issuer],
+    forbidden_origin_response,
   )
 
   use <- require_acceptable_response_media(req)

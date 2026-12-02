@@ -14,6 +14,7 @@ import lote/web/api/posts_handler
 import lote/web/auth/handler as auth_handler
 import lote/web/components/timeline
 import lote/web/cookie_policy
+import lote/web/cors
 import lote/web/csrf
 import lote/web/http_rate_limit
 import lote/web/mcp/handler as mcp_handler
@@ -262,7 +263,23 @@ fn apply_origin_or_strip_cookies(
     True -> {
       let headers =
         list.filter(req.headers, fn(h) { string.lowercase(h.0) != "cookie" })
-      next(request.Request(..req, headers:))
+      let stripped_req = request.Request(..req, headers:)
+      let is_head =
+        request.get_header(stripped_req, "x-original-method") == Ok("HEAD")
+      case stripped_req.method, is_head, segments {
+        http.Options, False, ["api", ..] ->
+          case
+            cors.preflight_response(
+              cors.inspect_origin(stripped_req),
+              "GET, HEAD, POST, DELETE, OPTIONS",
+              "authorization, content-type",
+            )
+          {
+            Ok(preflight) -> preflight
+            Error(Nil) -> posts_handler.json_error(403, "invalid_origin")
+          }
+        _, _, _ -> next(stripped_req)
+      }
     }
     False -> wisp.csrf_known_header_protection(req, next)
   }

@@ -18,6 +18,7 @@ import lote/oidc/scope.{type Scope}
 import lote/oidc/token
 import lote/rate_limit
 import lote/web/client_ip
+import lote/web/cors
 import lote/web/oidc/userinfo_handler
 import lote/web/rate_policy
 import wisp
@@ -54,19 +55,34 @@ pub fn handle_request(
   oidc_ctx: Oidc,
   client_ip: String,
 ) -> wisp.Response {
-  let resp = case req.method, segments {
-    http.Post, ["token"] -> handle_token(req, oidc_ctx, client_ip)
-    _, ["token"] -> wisp.method_not_allowed([http.Post])
+  let is_head = request.get_header(req, "x-original-method") == Ok("HEAD")
+  let resp = case req.method, is_head, segments {
+    http.Options, False, ["token"] | http.Options, False, ["revoke"] ->
+      case
+        cors.preflight_response(
+          cors.inspect_origin(req),
+          "POST, OPTIONS",
+          "content-type, authorization",
+        )
+      {
+        Ok(preflight) -> preflight
+        Error(Nil) ->
+          oauth_error(403, "invalid_request", Some("Invalid Origin header"))
+      }
 
-    http.Post, ["revoke"] -> handle_revoke(req, oidc_ctx, client_ip)
-    _, ["revoke"] -> wisp.method_not_allowed([http.Post])
+    http.Post, False, ["token"] -> handle_token(req, oidc_ctx, client_ip)
+    _, _, ["token"] -> wisp.method_not_allowed([http.Post, http.Options])
 
-    http.Post, ["introspect"] -> handle_introspect(req, oidc_ctx, client_ip)
-    _, ["introspect"] -> wisp.method_not_allowed([http.Post])
+    http.Post, False, ["revoke"] -> handle_revoke(req, oidc_ctx, client_ip)
+    _, _, ["revoke"] -> wisp.method_not_allowed([http.Post, http.Options])
 
-    _, ["userinfo"] -> userinfo_handler.handle_request(req, oidc_ctx)
+    http.Post, False, ["introspect"] ->
+      handle_introspect(req, oidc_ctx, client_ip)
+    _, _, ["introspect"] -> wisp.method_not_allowed([http.Post])
 
-    _, _ -> wisp.not_found()
+    _, _, ["userinfo"] -> userinfo_handler.handle_request(req, oidc_ctx)
+
+    _, _, _ -> wisp.not_found()
   }
 
   with_no_store_headers(resp)
@@ -77,74 +93,93 @@ fn handle_token(
   oidc_ctx: Oidc,
   client_ip: String,
 ) -> wisp.Response {
-  use form_values <- require_oauth_form(req)
-  use creds <- require_extracted_credentials(req, form_values)
+  let origin_check = cors.inspect_origin(req)
+  case origin_check {
+    cors.RejectedOrigin ->
+      oauth_error(403, "invalid_request", Some("Invalid Origin header"))
+    _ -> {
+      use form_values <- require_oauth_form(req)
+      use creds <- require_extracted_credentials(req, form_values)
 
-  case list.key_find(form_values, "grant_type") {
-    Error(_) | Ok("") -> oauth_error(400, "invalid_request", None)
+      case list.key_find(form_values, "grant_type") {
+        Error(_) | Ok("") -> oauth_error(400, "invalid_request", None)
 
-    Ok("client_credentials") -> {
-      use client_id <- require_valid_client_id(creds)
-      let ip_bucket = client_ip.rate_limit_bucket(client_ip)
-      use <- require_ip_endpoint_limit(oidc_ctx.rate_limiter, ip_bucket)
-      use authed_client, secret_id <- with_authenticated_client(
-        oidc_ctx,
-        client_id,
-        creds,
-        ip_bucket,
-        True,
-        True,
-      )
-      handle_client_credentials_grant(
-        req,
-        oidc_ctx,
-        authed_client,
-        secret_id,
-        form_values,
-      )
+        Ok("client_credentials") ->
+          case origin_check {
+            cors.ExternalSecureOrigin(..) ->
+              oauth_error(
+                403,
+                "invalid_request",
+                Some("Origin is not allowed for this client"),
+              )
+            _ -> {
+              use client_id <- require_valid_client_id(creds)
+              let ip_bucket = client_ip.rate_limit_bucket(client_ip)
+              use <- require_ip_endpoint_limit(oidc_ctx.rate_limiter, ip_bucket)
+              use authed_client, secret_id <- with_authenticated_client(
+                oidc_ctx,
+                client_id,
+                creds,
+                ip_bucket,
+                True,
+                True,
+                origin_check,
+              )
+              handle_client_credentials_grant(
+                req,
+                oidc_ctx,
+                authed_client,
+                secret_id,
+                form_values,
+              )
+            }
+          }
+
+        Ok("authorization_code") -> {
+          use client_id <- require_valid_client_id(creds)
+          let ip_bucket = client_ip.rate_limit_bucket(client_ip)
+          use <- require_ip_endpoint_limit(oidc_ctx.rate_limiter, ip_bucket)
+          use authed_client, secret_id <- with_authenticated_client(
+            oidc_ctx,
+            client_id,
+            creds,
+            ip_bucket,
+            False,
+            True,
+            origin_check,
+          )
+          handle_authorization_code_grant(
+            oidc_ctx,
+            authed_client,
+            secret_id,
+            form_values,
+          )
+        }
+
+        Ok("refresh_token") -> {
+          use client_id <- require_valid_client_id(creds)
+          let ip_bucket = client_ip.rate_limit_bucket(client_ip)
+          use <- require_ip_endpoint_limit(oidc_ctx.rate_limiter, ip_bucket)
+          use authed_client, secret_id <- with_authenticated_client(
+            oidc_ctx,
+            client_id,
+            creds,
+            ip_bucket,
+            False,
+            True,
+            origin_check,
+          )
+          handle_refresh_token_grant(
+            oidc_ctx,
+            authed_client,
+            secret_id,
+            form_values,
+          )
+        }
+
+        Ok(_) -> oauth_error(400, "unsupported_grant_type", None)
+      }
     }
-
-    Ok("authorization_code") -> {
-      use client_id <- require_valid_client_id(creds)
-      let ip_bucket = client_ip.rate_limit_bucket(client_ip)
-      use <- require_ip_endpoint_limit(oidc_ctx.rate_limiter, ip_bucket)
-      use authed_client, secret_id <- with_authenticated_client(
-        oidc_ctx,
-        client_id,
-        creds,
-        ip_bucket,
-        False,
-        True,
-      )
-      handle_authorization_code_grant(
-        oidc_ctx,
-        authed_client,
-        secret_id,
-        form_values,
-      )
-    }
-
-    Ok("refresh_token") -> {
-      use client_id <- require_valid_client_id(creds)
-      let ip_bucket = client_ip.rate_limit_bucket(client_ip)
-      use <- require_ip_endpoint_limit(oidc_ctx.rate_limiter, ip_bucket)
-      use authed_client, secret_id <- with_authenticated_client(
-        oidc_ctx,
-        client_id,
-        creds,
-        ip_bucket,
-        False,
-        True,
-      )
-      handle_refresh_token_grant(
-        oidc_ctx,
-        authed_client,
-        secret_id,
-        form_values,
-      )
-    }
-
-    Ok(_) -> oauth_error(400, "unsupported_grant_type", None)
   }
 }
 
@@ -262,27 +297,35 @@ fn handle_revoke(
   oidc_ctx: Oidc,
   client_ip: String,
 ) -> wisp.Response {
-  use form_values <- require_oauth_form(req)
-  use creds <- require_extracted_credentials(req, form_values)
-  use client_id <- require_valid_client_id(creds)
+  let origin_check = cors.inspect_origin(req)
+  case origin_check {
+    cors.RejectedOrigin ->
+      oauth_error(403, "invalid_request", Some("Invalid Origin header"))
+    _ -> {
+      use form_values <- require_oauth_form(req)
+      use creds <- require_extracted_credentials(req, form_values)
+      use client_id <- require_valid_client_id(creds)
 
-  let ip_bucket = client_ip.rate_limit_bucket(client_ip)
-  use authed_client, _secret_id <- with_authenticated_client(
-    oidc_ctx,
-    client_id,
-    creds,
-    ip_bucket,
-    False,
-    False,
-  )
+      let ip_bucket = client_ip.rate_limit_bucket(client_ip)
+      use authed_client, _secret_id <- with_authenticated_client(
+        oidc_ctx,
+        client_id,
+        creds,
+        ip_bucket,
+        False,
+        False,
+        origin_check,
+      )
 
-  case require_non_empty_param(form_values, "token") {
-    Error(err) -> token_error_response(err)
-    Ok(raw_token) ->
-      case token.revoke_by_raw_token(oidc_ctx, authed_client, raw_token) {
-        Ok(Nil) -> wisp.json_response("{}", 200)
-        Error(_) -> oauth_error(500, "server_error", None)
+      case require_non_empty_param(form_values, "token") {
+        Error(err) -> token_error_response(err)
+        Ok(raw_token) ->
+          case token.revoke_by_raw_token(oidc_ctx, authed_client, raw_token) {
+            Ok(Nil) -> wisp.json_response("{}", 200)
+            Error(_) -> oauth_error(500, "server_error", None)
+          }
       }
+    }
   }
 }
 
@@ -291,54 +334,67 @@ fn handle_introspect(
   oidc_ctx: Oidc,
   client_ip: String,
 ) -> wisp.Response {
-  use form_values <- require_oauth_form(req)
-  use creds <- require_extracted_credentials(req, form_values)
-  use client_id <- require_valid_client_id(creds)
+  case cors.inspect_origin(req) {
+    cors.ExternalSecureOrigin(..) | cors.RejectedOrigin ->
+      oauth_error(
+        403,
+        "invalid_request",
+        Some("Cross-origin requests are not permitted on this endpoint"),
+      )
+    cors.NoOrigin | cors.SameOrigin(_) -> {
+      use form_values <- require_oauth_form(req)
+      use creds <- require_extracted_credentials(req, form_values)
+      use client_id <- require_valid_client_id(creds)
 
-  let ip_bucket = client_ip.rate_limit_bucket(client_ip)
-  use <- require_ip_endpoint_limit(oidc_ctx.rate_limiter, ip_bucket)
-  use authed_client, _secret_id <- with_authenticated_client(
-    oidc_ctx,
-    client_id,
-    creds,
-    ip_bucket,
-    True,
-    True,
-  )
+      let ip_bucket = client_ip.rate_limit_bucket(client_ip)
+      use <- require_ip_endpoint_limit(oidc_ctx.rate_limiter, ip_bucket)
+      use authed_client, _secret_id <- with_authenticated_client(
+        oidc_ctx,
+        client_id,
+        creds,
+        ip_bucket,
+        True,
+        True,
+        cors.NoOrigin,
+      )
 
-  case require_non_empty_param(form_values, "token") {
-    Error(err) -> token_error_response(err)
-    Ok(raw_token) ->
-      case token.introspect_raw_token(oidc_ctx.db, authed_client, raw_token) {
-        Error(_) -> oauth_error(500, "server_error", None)
-        Ok(token.Inactive) ->
-          json.object([#("active", json.bool(False))])
-          |> json.to_string
-          |> wisp.json_response(200)
-        Ok(token.Active(principal:, exp:, iat:, token_type:)) -> {
-          let base_fields = [
-            #("active", json.bool(True)),
-            #(
-              "scope",
-              json.string(scope.format_space_delimited(principal.scopes)),
-            ),
-            #("client_id", json.string(principal.client_id)),
-            #("sub", json.string(principal.sub)),
-            #("aud", json.string(principal.audience)),
-            #("iss", json.string(oidc_ctx.issuer)),
-            #("exp", json.int(exp)),
-            #("iat", json.int(iat)),
-          ]
-          let fields = case token_type {
-            Some(tt) ->
-              list.append(base_fields, [#("token_type", json.string(tt))])
-            None -> base_fields
+      case require_non_empty_param(form_values, "token") {
+        Error(err) -> token_error_response(err)
+        Ok(raw_token) ->
+          case
+            token.introspect_raw_token(oidc_ctx.db, authed_client, raw_token)
+          {
+            Error(_) -> oauth_error(500, "server_error", None)
+            Ok(token.Inactive) ->
+              json.object([#("active", json.bool(False))])
+              |> json.to_string
+              |> wisp.json_response(200)
+            Ok(token.Active(principal:, exp:, iat:, token_type:)) -> {
+              let base_fields = [
+                #("active", json.bool(True)),
+                #(
+                  "scope",
+                  json.string(scope.format_space_delimited(principal.scopes)),
+                ),
+                #("client_id", json.string(principal.client_id)),
+                #("sub", json.string(principal.sub)),
+                #("aud", json.string(principal.audience)),
+                #("iss", json.string(oidc_ctx.issuer)),
+                #("exp", json.int(exp)),
+                #("iat", json.int(iat)),
+              ]
+              let fields = case token_type {
+                Some(tt) ->
+                  list.append(base_fields, [#("token_type", json.string(tt))])
+                None -> base_fields
+              }
+              json.object(fields)
+              |> json.to_string
+              |> wisp.json_response(200)
+            }
           }
-          json.object(fields)
-          |> json.to_string
-          |> wisp.json_response(200)
-        }
       }
+    }
   }
 }
 
@@ -376,6 +432,7 @@ fn with_authenticated_client(
   ip_bucket: String,
   require_confidential: Bool,
   revalidate_cimd: Bool,
+  origin_check: cors.OriginCheck,
   next: fn(Client, Option(Int)) -> wisp.Response,
 ) -> wisp.Response {
   case
@@ -388,7 +445,25 @@ fn with_authenticated_client(
       revalidate_cimd,
     )
   {
-    ClientAuthenticated(authed, secret_id) -> next(authed, secret_id)
+    ClientAuthenticated(authed, secret_id) ->
+      case
+        cors.client_allows_external_origin(
+          authed.kind,
+          authed.application_type,
+          authed.redirect_uris,
+          origin_check,
+        )
+      {
+        False ->
+          oauth_error(
+            403,
+            "invalid_request",
+            Some("Origin is not allowed for this client"),
+          )
+        True ->
+          next(authed, secret_id)
+          |> cors.attach_cors_headers(origin_check, Some("retry-after"))
+      }
     ClientAuthRejected(resp) -> resp
   }
 }
