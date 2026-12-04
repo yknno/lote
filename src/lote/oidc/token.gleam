@@ -13,6 +13,7 @@ import lote/auth/user.{type AuthUser, AuthUser}
 import lote/db/uuid
 import lote/oidc.{type Oidc, type Principal, Principal}
 import lote/oidc/client.{type Client}
+import lote/oidc/pkce
 import lote/oidc/scope.{type Scope}
 import pog
 
@@ -103,9 +104,9 @@ pub fn is_valid_token_format(prefix: String, raw: String) -> Bool {
   }
 }
 
+/// Kept for existing callers; new code should call `pkce.s256_challenge`.
 pub fn compute_pkce_s256_challenge(code_verifier: String) -> String {
-  crypto.hash(crypto.Sha256, <<code_verifier:utf8>>)
-  |> bit_array.base64_url_encode(False)
+  pkce.s256_challenge(code_verifier)
 }
 
 pub fn issue_client_credentials(
@@ -289,7 +290,7 @@ pub fn issue_authorization_code(
   nonce: Option(String),
   user_agent: String,
 ) -> Result(#(String, String), TokenError) {
-  use _ <- result.try(case is_valid_code_challenge(code_challenge) {
+  use _ <- result.try(case pkce.is_valid_s256_challenge(code_challenge) {
     True -> Ok(Nil)
     False -> Error(InvalidRequest("Invalid PKCE code_challenge"))
   })
@@ -499,7 +500,10 @@ pub fn exchange_authorization_code_with_secret(
               && grant_active
               && redirect_uri == stored_redirect_uri
               && client.matches_redirect_uri(client, redirect_uri)
-              && verify_pkce_s256(code_verifier, stored_challenge)
+              && pkce.verify_s256(
+                verifier: code_verifier,
+                challenge: stored_challenge,
+              )
             {
               True -> Ok(Nil)
               False -> Error(InvalidGrant)
@@ -1383,50 +1387,6 @@ fn verify_bound_audience(
         _ -> Error(InvalidTarget)
       }
   }
-}
-
-fn verify_pkce_s256(code_verifier: String, stored_challenge: String) -> Bool {
-  case is_valid_code_verifier(code_verifier) {
-    False -> False
-    True -> {
-      let computed = compute_pkce_s256_challenge(code_verifier)
-      crypto.secure_compare(<<computed:utf8>>, <<stored_challenge:utf8>>)
-    }
-  }
-}
-
-fn is_valid_code_verifier(s: String) -> Bool {
-  let len = string.length(s)
-  len >= 43
-  && len <= 128
-  && s
-  |> string.to_utf_codepoints
-  |> list.all(fn(cp) {
-    case string.utf_codepoint_to_int(cp) {
-      n if n >= 0x41 && n <= 0x5A -> True
-      n if n >= 0x61 && n <= 0x7A -> True
-      n if n >= 0x30 && n <= 0x39 -> True
-      0x2D | 0x2E | 0x5F | 0x7E -> True
-      _ -> False
-    }
-  })
-}
-
-fn is_valid_code_challenge(s: String) -> Bool {
-  let len = string.length(s)
-  len >= 43
-  && len <= 128
-  && s
-  |> string.to_utf_codepoints
-  |> list.all(fn(cp) {
-    case string.utf_codepoint_to_int(cp) {
-      n if n >= 0x41 && n <= 0x5A -> True
-      n if n >= 0x61 && n <= 0x7A -> True
-      n if n >= 0x30 && n <= 0x39 -> True
-      0x2D | 0x5F -> True
-      _ -> False
-    }
-  })
 }
 
 fn is_base64url_43(s: String) -> Bool {
