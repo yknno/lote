@@ -8,6 +8,7 @@ import gleam/set.{type Set}
 import gleam/string
 import gleam/uri.{type Uri}
 import lote/oidc/client
+import lote/oidc/redirect_uri
 import lote/oidc/scope.{type Scope}
 import pog
 
@@ -635,7 +636,7 @@ fn validate_doc_redirect_uris(
     True -> {
       use validated <- result.try(
         list.try_map(raw_uris, fn(u) {
-          client.validate_redirect_uri(u)
+          redirect_uri.validate(u)
           |> result.map_error(InvalidDocument)
         }),
       )

@@ -9,17 +9,15 @@ import gleam/set.{type Set}
 import gleam/string
 import gleam/time/calendar
 import gleam/time/timestamp.{type Timestamp}
-import gleam/uri.{type Uri}
 import lote/db/pool
 import lote/db/uuid
+import lote/oidc/redirect_uri
 import lote/oidc/scope.{type Scope}
 import pog
 
 pub const max_active_secrets_per_client = 5
 
 pub const max_redirect_uris = 20
-
-pub const max_redirect_uri_bytes = 2048
 
 const max_name_length = 100
 
@@ -137,58 +135,13 @@ pub fn application_type_from_string(
   }
 }
 
-pub fn validate_redirect_uri(raw: String) -> Result(String, String) {
-  case
-    raw != ""
-    && bit_array.byte_size(<<raw:utf8>>) <= max_redirect_uri_bytes
-    && string.trim(raw) == raw
-    && !contains_whitespace(raw)
-  {
-    False -> Error("Redirect URI must be a non-empty URI without whitespace")
-    True ->
-      case uri.parse(raw) {
-        Error(_) -> Error("Invalid redirect URI syntax")
-        Ok(parsed) ->
-          case parsed.fragment, parsed.userinfo, valid_port(parsed.port) {
-            Some(_), _, _ -> Error("Redirect URI must not contain a fragment")
-            _, Some(_), _ -> Error("Redirect URI must not contain userinfo")
-            _, _, False -> Error("Redirect URI has an invalid port")
-            None, None, True ->
-              case parsed.scheme, parsed.host {
-                Some("https"), Some(host) ->
-                  case string.trim(host) != "" {
-                    True -> Ok(raw)
-                    False -> Error("HTTPS redirect URI must include a host")
-                  }
-                Some("http"), Some(host) ->
-                  case is_loopback_host(host) {
-                    True -> Ok(raw)
-                    False ->
-                      Error(
-                        "HTTP redirect URI is only allowed for loopback hosts",
-                      )
-                  }
-                _, _ ->
-                  Error("Redirect URI must use https or an http loopback host")
-              }
-          }
-      }
-  }
-}
-
+/// Whether `requested_uri` is one of the client's redirect URIs, under the
+/// matching rule for its application type (see `redirect_uri`).
 pub fn matches_redirect_uri(client: Client, requested_uri: String) -> Bool {
-  case validate_redirect_uri(requested_uri) {
-    Error(_) -> False
-    Ok(_) ->
-      case list.contains(client.redirect_uris, requested_uri) {
-        True -> True
-        False ->
-          case client.application_type {
-            Web -> False
-            Native ->
-              matches_native_loopback(client.redirect_uris, requested_uri)
-          }
-      }
+  case client.application_type {
+    Web -> redirect_uri.matches_exactly(client.redirect_uris, requested_uri)
+    Native ->
+      redirect_uri.matches_for_native_app(client.redirect_uris, requested_uri)
   }
 }
 
@@ -1268,72 +1221,10 @@ fn validate_redirect_uris(
           ))
         False ->
           list.try_map(unique_uris, fn(u) {
-            validate_redirect_uri(u)
+            redirect_uri.validate(u)
             |> result.map_error(InvalidRedirectUri)
           })
       }
-  }
-}
-
-fn matches_native_loopback(
-  registered_uris: List(String),
-  requested_raw: String,
-) -> Bool {
-  case parse_native_loopback_uri(requested_raw) {
-    Error(_) -> False
-    Ok(#(req_host, req_uri)) ->
-      list.any(registered_uris, fn(reg_raw) {
-        case validate_redirect_uri(reg_raw) {
-          Error(_) -> False
-          Ok(_) ->
-            case parse_native_loopback_uri(reg_raw) {
-              Error(_) -> False
-              Ok(#(reg_host, reg_uri)) ->
-                reg_host == req_host
-                && reg_uri.path == req_uri.path
-                && reg_uri.query == req_uri.query
-            }
-        }
-      })
-  }
-}
-
-fn parse_native_loopback_uri(raw: String) -> Result(#(String, Uri), Nil) {
-  use parsed <- result.try(uri.parse(raw))
-  case
-    parsed.scheme,
-    parsed.fragment,
-    parsed.userinfo,
-    valid_port(parsed.port),
-    parsed.host
-  {
-    Some("http"), None, None, True, Some(host) -> {
-      use ip_host <- result.map(canonical_loopback_ip(host))
-      #(ip_host, parsed)
-    }
-    _, _, _, _, _ -> Error(Nil)
-  }
-}
-
-fn is_loopback_host(host: String) -> Bool {
-  case string.lowercase(host) {
-    "127.0.0.1" | "[::1]" | "::1" | "localhost" -> True
-    _ -> False
-  }
-}
-
-fn canonical_loopback_ip(host: String) -> Result(String, Nil) {
-  case string.lowercase(host) {
-    "127.0.0.1" -> Ok("127.0.0.1")
-    "[::1]" | "::1" -> Ok("::1")
-    _ -> Error(Nil)
-  }
-}
-
-fn valid_port(port: Option(Int)) -> Bool {
-  case port {
-    None -> True
-    Some(p) -> p >= 1 && p <= 65_535
   }
 }
 
