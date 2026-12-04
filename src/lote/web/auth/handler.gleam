@@ -8,6 +8,7 @@ import lote/web/auth/password_handler
 import lote/web/auth/return_to
 import lote/web/auth/view
 import lote/web/csrf
+import lote/web/guard
 import wisp
 
 pub fn handle_request(
@@ -23,8 +24,7 @@ pub fn handle_request(
         |> list.key_find("return_to")
         |> option.from_result
         |> return_to.sanitize
-      let #(csrf_token, should_set_cookie) =
-        csrf.ensure_token(req, auth_ctx.secret_key_base)
+      use csrf_token <- guard.with_csrf_token(req, auth_ctx)
       view.login_page_with_return_to(
         auth_ctx.methods,
         None,
@@ -32,21 +32,12 @@ pub fn handle_request(
         safe_return_to,
         200,
       )
-      |> csrf.attach_cookie(
-        req,
-        csrf_token,
-        auth_ctx.secret_key_base,
-        should_set_cookie,
-      )
     }
 
     http.Post, ["logout"] -> {
-      use form <- wisp.require_form(req)
-      use _token <- csrf.require_form_token(
-        req,
-        form.values,
-        auth_ctx.secret_key_base,
-      )
+      // Logout deliberately needs neither an active session nor write quota:
+      // it must always be able to clear whatever cookie the browser holds.
+      use _form <- guard.require_csrf_form(req, auth_ctx)
       let revoked_id = session.session_id(req, auth_ctx.secret_key_base)
       let resp =
         wisp.redirect(to: "/")

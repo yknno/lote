@@ -2,11 +2,9 @@ import gleam/http
 import gleam/http/response
 import gleam/option.{None, Some}
 import lote/auth.{type Auth}
-import lote/auth/session
 import lote/oidc.{type Oidc}
 import lote/oidc/grant
-import lote/web/csrf
-import lote/web/http_rate_limit
+import lote/web/guard
 import lote/web/settings/grants_view
 import wisp
 
@@ -37,34 +35,18 @@ fn handle_index(
   auth_ctx: Auth,
   oidc_ctx: Oidc,
 ) -> wisp.Response {
-  case session.current_session(req, auth_ctx.db, auth_ctx.secret_key_base) {
-    None -> wisp.redirect(to: "/auth/login")
-    Some(active) ->
-      case
-        grant.list_consents_for_user(oidc_ctx.db, active.user.id),
-        grant.list_active_grants_for_user(oidc_ctx.db, active.user.id)
-      {
-        Ok(consents), Ok(active_grants) -> {
-          let #(csrf_token, should_set_cookie) =
-            csrf.ensure_token(req, auth_ctx.secret_key_base)
-
-          grants_view.index_page(
-            active.user,
-            consents,
-            active_grants,
-            csrf_token,
-          )
-          |> response.set_header("cache-control", "no-store")
-          |> csrf.attach_cookie(
-            req,
-            csrf_token,
-            auth_ctx.secret_key_base,
-            should_set_cookie,
-          )
-        }
-        _, _ -> wisp.internal_server_error()
-      }
-  }
+  use active <- guard.require_session_or_redirect(req, auth_ctx)
+  use consents <- guard.ok_or_internal_error(
+    grant.list_consents_for_user(oidc_ctx.db, active.user.id),
+    "list consents",
+  )
+  use active_grants <- guard.ok_or_internal_error(
+    grant.list_active_grants_for_user(oidc_ctx.db, active.user.id),
+    "list active grants",
+  )
+  use csrf_token <- guard.with_csrf_token(req, auth_ctx)
+  grants_view.index_page(active.user, consents, active_grants, csrf_token)
+  |> response.set_header("cache-control", "no-store")
 }
 
 fn handle_revoke_consent(
@@ -73,35 +55,21 @@ fn handle_revoke_consent(
   auth_ctx: Auth,
   oidc_ctx: Oidc,
 ) -> wisp.Response {
-  use form <- wisp.require_form(req)
-  use _csrf <- csrf.require_form_token(
-    req,
-    form.values,
-    auth_ctx.secret_key_base,
+  use _form, active <- guard.require_authenticated_form(req, auth_ctx)
+  use revoked <- guard.ok_or_internal_error(
+    grant.revoke_consent_by_public_id(
+      oidc_ctx.db,
+      consent_public_id,
+      active.user.id,
+    ),
+    "revoke consent",
   )
 
-  case session.current_session(req, auth_ctx.db, auth_ctx.secret_key_base) {
-    None -> wisp.response(401)
-    Some(active) -> {
-      use <- http_rate_limit.require_user_write(
-        auth_ctx.rate_limiter,
-        active.user.id,
-      )
-
-      case
-        grant.revoke_consent_by_public_id(
-          oidc_ctx.db,
-          consent_public_id,
-          active.user.id,
-        )
-      {
-        Ok(Some(revoked_grant_ids)) -> {
-          oidc.publish_revocations(oidc_ctx, revoked_grant_ids)
-          wisp.redirect(to: "/settings/grants")
-        }
-        Ok(None) -> wisp.not_found()
-        Error(_) -> wisp.internal_server_error()
-      }
+  case revoked {
+    None -> wisp.not_found()
+    Some(revoked_grant_ids) -> {
+      oidc.publish_revocations(oidc_ctx, revoked_grant_ids)
+      wisp.redirect(to: "/settings/grants")
     }
   }
 }
@@ -112,35 +80,21 @@ fn handle_revoke_grant(
   auth_ctx: Auth,
   oidc_ctx: Oidc,
 ) -> wisp.Response {
-  use form <- wisp.require_form(req)
-  use _csrf <- csrf.require_form_token(
-    req,
-    form.values,
-    auth_ctx.secret_key_base,
+  use _form, active <- guard.require_authenticated_form(req, auth_ctx)
+  use revoked <- guard.ok_or_internal_error(
+    grant.revoke_grant_by_public_id(
+      oidc_ctx.db,
+      grant_public_id,
+      active.user.id,
+    ),
+    "revoke grant",
   )
 
-  case session.current_session(req, auth_ctx.db, auth_ctx.secret_key_base) {
-    None -> wisp.response(401)
-    Some(active) -> {
-      use <- http_rate_limit.require_user_write(
-        auth_ctx.rate_limiter,
-        active.user.id,
-      )
-
-      case
-        grant.revoke_grant_by_public_id(
-          oidc_ctx.db,
-          grant_public_id,
-          active.user.id,
-        )
-      {
-        Ok(Some(gid)) -> {
-          oidc.publish_revocations(oidc_ctx, [gid])
-          wisp.redirect(to: "/settings/grants")
-        }
-        Ok(None) -> wisp.not_found()
-        Error(_) -> wisp.internal_server_error()
-      }
+  case revoked {
+    None -> wisp.not_found()
+    Some(gid) -> {
+      oidc.publish_revocations(oidc_ctx, [gid])
+      wisp.redirect(to: "/settings/grants")
     }
   }
 }
