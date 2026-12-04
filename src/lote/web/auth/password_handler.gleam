@@ -9,7 +9,7 @@ import lote/auth/password
 import lote/auth/session
 import lote/rate_limit
 import lote/realtime/pubsub
-import lote/web/auth/return_to
+import lote/web/auth/return_to.{type ReturnTo}
 import lote/web/auth/view
 import lote/web/client_ip
 import lote/web/csrf
@@ -114,7 +114,9 @@ fn handle_login(
                       auth_ctx.db,
                       auth_ctx.secret_key_base,
                     )
-                  let destination = option.unwrap(safe_return_to, "/")
+                  let destination =
+                    option.map(safe_return_to, return_to.to_string)
+                    |> option.unwrap("/")
                   case
                     session.create(
                       wisp.redirect(to: destination),
@@ -178,7 +180,7 @@ fn check_login_limits(
 fn too_many_requests_login(
   auth_ctx: Auth,
   csrf_token: String,
-  return_to: Option(String),
+  return_to: Option(ReturnTo),
   login_id: Option(String),
   retry_after_seconds: Int,
 ) -> wisp.Response {

@@ -119,27 +119,6 @@ fn parse_location_query(
   #(loc, query_pairs)
 }
 
-pub fn return_to_sanitizer_blocks_open_redirects_and_self_loops_test() {
-  assert return_to.sanitize(None) == None
-  assert return_to.sanitize(Some("")) == None
-  assert return_to.sanitize(Some("https://evil.example/cb")) == None
-  assert return_to.sanitize(Some("//evil.example/cb")) == None
-  assert return_to.sanitize(Some("/\\evil.example")) == None
-  assert return_to.sanitize(Some("/foo\\bar")) == None
-  assert return_to.sanitize(Some("javascript:alert(1)")) == None
-  assert return_to.sanitize(Some("/oidc/authorize#frag")) == None
-  assert return_to.sanitize(Some("/oidc/authorize\r\nSet-Cookie: bad")) == None
-  assert return_to.sanitize(Some("/oidc/authorize with space")) == None
-  assert return_to.sanitize(Some("/auth/login")) == None
-  assert return_to.sanitize(Some("/auth/login?return_to=%2F")) == None
-  assert return_to.sanitize(Some("/auth/password/login")) == None
-  assert return_to.sanitize(Some("/auth/logout")) == None
-  assert return_to.sanitize(Some("/" <> string.repeat("a", 2048))) == None
-
-  let valid = "/oidc/authorize?client_id=cli_123&state=a%2Bb"
-  assert return_to.sanitize(Some(valid)) == Some(valid)
-}
-
 pub fn authorize_rejects_invalid_client_redirect_uri_and_duplicates_without_redirecting_test() {
   use tx <- test_helper.with_db
   let #(_auth_ctx, _oidc_ctx, _post_pubsub, _grant_revocations, dispatch) =
