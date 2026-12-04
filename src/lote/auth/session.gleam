@@ -28,8 +28,42 @@ const max_age_seconds = 604_800
 
 const max_user_agent_length = 512
 
+/// Byte length of the SHA-256 digest a `SessionId` encodes.
+const digest_size = 32
+
+/// The internal identifier of a session: the lowercase hex SHA-256 digest of
+/// the raw cookie token. `sessions.id`, revocation PubSub messages and
+/// `ActiveSession.id` all hold this value.
+///
+/// It is opaque so that a value can only come from a signed request cookie,
+/// a `sessions` row or `id_from_string` on a well-formed digest. A
+/// `SessionInfo.public_id` or a raw cookie token is a plain `String`, so the
+/// compiler rejects passing one where a session ID is expected, and comparing
+/// two `SessionId`s always compares digests.
+pub opaque type SessionId {
+  SessionId(digest: String)
+}
+
+/// The digest as text, as stored in `sessions.id` and sent on the revocation
+/// channel.
+pub fn id_to_string(id: SessionId) -> String {
+  id.digest
+}
+
+/// Parses text produced by `id_to_string` (e.g. a revocation notification
+/// from another node). Only the canonical form, 64 lowercase hex characters,
+/// is accepted, so `id_to_string` gives back exactly the input.
+pub fn id_from_string(raw: String) -> Result(SessionId, Nil) {
+  use digest <- result.try(bit_array.base16_decode(raw))
+  let id = encode_digest(digest)
+  case bit_array.byte_size(digest) == digest_size && id.digest == raw {
+    True -> Ok(id)
+    False -> Error(Nil)
+  }
+}
+
 pub type ActiveSession {
-  ActiveSession(id: String, user: AuthUser, expires_at: Timestamp)
+  ActiveSession(id: SessionId, user: AuthUser, expires_at: Timestamp)
 }
 
 pub type SessionInfo {
@@ -64,7 +98,7 @@ pub fn create(
   let query =
     [
       i.row([
-        i.string(session_id),
+        i.string(session_id.digest),
         i.int(auth_user.id),
         i.string(user_agent),
         i.fragment(f.literal("NOW() + INTERVAL '7 days'")),
@@ -93,7 +127,7 @@ pub fn destroy(
       let query =
         d.new()
         |> d.table("sessions")
-        |> d.where(w.eq(w.col("id"), w.string(session_id)))
+        |> d.where(w.eq(w.col("id"), w.string(session_id.digest)))
         |> d.to_query
       let _ = postgres.run_write_query(query, decode.dynamic, db)
       Nil
@@ -114,7 +148,7 @@ pub fn clear_cookie(
 pub fn list_active_for_user(
   db: pog.Connection,
   user_id: Int,
-  current_session_id: String,
+  current_session_id: SessionId,
 ) -> Result(List(SessionInfo), pog.QueryError) {
   let query =
     s.new()
@@ -137,7 +171,7 @@ pub fn list_active_for_user(
     |> s.to_query
 
   let decoder = {
-    use id <- decode.field(0, decode.string)
+    use id <- decode.field(0, id_decoder())
     use public_id <- decode.field(1, uuid.decoder())
     use user_agent <- decode.field(2, decode.string)
     use created_at <- decode.field(3, timestamptz_decoder())
@@ -158,7 +192,7 @@ pub fn revoke_by_public_id(
   db: pog.Connection,
   public_id: String,
   user_id: Int,
-) -> Result(Option(String), pog.QueryError) {
+) -> Result(Option(SessionId), pog.QueryError) {
   case uuid.normalize(public_id) {
     Error(_) -> Ok(None)
     Ok(normalized) -> {
@@ -179,10 +213,7 @@ pub fn revoke_by_public_id(
         |> d.returning(["id"])
         |> d.to_query
 
-      let decoder = {
-        use id <- decode.field(0, decode.string)
-        decode.success(id)
-      }
+      let decoder = decode.field(0, id_decoder(), decode.success)
 
       case postgres.run_write_query(query, decoder, db) {
         Ok([id, ..]) -> Ok(Some(id))
@@ -196,39 +227,35 @@ pub fn revoke_by_public_id(
 pub fn revoke_others(
   db: pog.Connection,
   user_id: Int,
-  current_session_id: String,
-) -> Result(List(String), pog.QueryError) {
+  current_session_id: SessionId,
+) -> Result(List(SessionId), pog.QueryError) {
   let query =
     d.new()
     |> d.table("sessions")
     |> d.where(
       w.and([
         w.eq(w.col("user_id"), w.int(user_id)),
-        w.neq(w.col("id"), w.string(current_session_id)),
+        w.neq(w.col("id"), w.string(current_session_id.digest)),
       ]),
     )
     |> d.returning(["id"])
     |> d.to_query
 
-  let decoder = {
-    use id <- decode.field(0, decode.string)
-    decode.success(id)
-  }
-
-  postgres.run_write_query(query, decoder, db)
+  postgres.run_write_query(
+    query,
+    decode.field(0, id_decoder(), decode.success),
+    db,
+  )
 }
 
 pub fn delete_expired(
   db: pog.Connection,
   batch_limit: Int,
-) -> Result(List(String), pog.QueryError) {
+) -> Result(List(SessionId), pog.QueryError) {
   case batch_limit <= 0 {
     True -> Ok([])
     False -> {
-      let decoder = {
-        use id <- decode.field(0, decode.string)
-        decode.success(id)
-      }
+      let decoder = decode.field(0, id_decoder(), decode.success)
 
       pog.query(
         "DELETE FROM sessions WHERE id IN (SELECT id FROM sessions WHERE expires_at <= NOW() LIMIT $1) RETURNING id",
@@ -244,7 +271,7 @@ pub fn delete_expired(
 pub fn session_id(
   req: Request(body),
   secret_key_base: String,
-) -> Option(String) {
+) -> Option(SessionId) {
   case read_session_id(req, secret_key_base) {
     Ok(id) -> Some(id)
     Error(_) -> None
@@ -272,12 +299,12 @@ pub fn current_session(
 /// PubSub notification was missed still takes effect.
 pub fn is_active(
   db: pog.Connection,
-  session_id: String,
+  session_id: SessionId,
 ) -> Result(Bool, pog.QueryError) {
   pog.query(
     "SELECT 1 FROM sessions WHERE id = $1 AND expires_at > NOW() LIMIT 1",
   )
-  |> pog.parameter(pog.text(session_id))
+  |> pog.parameter(pog.text(session_id.digest))
   |> pog.returning(decode.dynamic)
   |> pog.execute(db)
   |> result.map(fn(returned) { returned.count > 0 })
@@ -296,7 +323,7 @@ pub fn current_user(
 
 fn find_active_session(
   db: pog.Connection,
-  session_id: String,
+  session_id: SessionId,
 ) -> Option(#(AuthUser, Timestamp)) {
   let query =
     s.new()
@@ -313,7 +340,7 @@ fn find_active_session(
     ])
     |> s.where(
       w.and([
-        w.eq(w.col("sessions.id"), w.string(session_id)),
+        w.eq(w.col("sessions.id"), w.string(session_id.digest)),
         w.gt(w.col("sessions.expires_at"), w.fragment_value(f.literal("NOW()"))),
       ]),
     )
@@ -333,21 +360,32 @@ fn find_active_session(
   }
 }
 
-/// Returns the internal session ID: the hex SHA-256 digest of the raw cookie
-/// token, which is what `sessions.id`, revocation PubSub messages and
-/// `ActiveSession.id` all use.
+/// Returns the internal session ID derived from the signed session cookie.
+/// The raw token never leaves this function.
 fn read_session_id(
   req: Request(body),
   secret_key_base: String,
-) -> Result(String, Nil) {
+) -> Result(SessionId, Nil) {
   cookie_policy.read_signed(req, cookie_name, secret_key_base)
   |> result.map(hash_token)
 }
 
-fn hash_token(raw_token: String) -> String {
+fn hash_token(raw_token: String) -> SessionId {
   crypto.hash(crypto.Sha256, <<raw_token:utf8>>)
+  |> encode_digest
+}
+
+fn encode_digest(digest: BitArray) -> SessionId {
+  digest
   |> bit_array.base16_encode
   |> string.lowercase
+  |> SessionId
+}
+
+/// `sessions.id` values are only ever written by `create` (or the migration
+/// that hashed legacy rows the same way), so rows are trusted as digests.
+fn id_decoder() -> decode.Decoder(SessionId) {
+  decode.map(decode.string, SessionId)
 }
 
 fn set_cookie(

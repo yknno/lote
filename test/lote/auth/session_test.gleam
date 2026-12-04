@@ -17,6 +17,23 @@ import pog
 import wisp
 import wisp/simulate
 
+pub fn session_id_parses_only_canonical_digests_test() {
+  let digest = string.repeat("0123456789abcdef", 4)
+  let assert Ok(id) = session.id_from_string(digest)
+  assert session.id_to_string(id) == digest
+
+  // Not a 32-byte digest
+  assert session.id_from_string("") == Error(Nil)
+  assert session.id_from_string(string.slice(digest, 0, 63)) == Error(Nil)
+  assert session.id_from_string(string.slice(digest, 0, 62)) == Error(Nil)
+  assert session.id_from_string(digest <> "00") == Error(Nil)
+  // Not hex, or hex in a non-canonical form
+  assert session.id_from_string(string.replace(digest, "f", "g")) == Error(Nil)
+  assert session.id_from_string(string.uppercase(digest)) == Error(Nil)
+  assert session.id_from_string(" " <> string.slice(digest, 0, 63))
+    == Error(Nil)
+}
+
 pub fn create_verify_and_destroy_session_with_custom_secret_test() {
   use tx <- test_helper.with_db
 
@@ -50,8 +67,13 @@ pub fn create_verify_and_destroy_session_with_custom_secret_test() {
 
   // Subdomain cookie-tossing defense: unprefixed lote_session_id is rejected on HTTPS
   let assert Some(sid) = session.session_id(authed_req, secret)
+  assert session.id_from_string(session.id_to_string(sid)) == Ok(sid)
   let signed_sid =
-    crypto.sign_message(<<sid:utf8>>, <<secret:utf8>>, crypto.Sha512)
+    crypto.sign_message(
+      <<session.id_to_string(sid):utf8>>,
+      <<secret:utf8>>,
+      crypto.Sha512,
+    )
   let tossed_req =
     simulate.browser_request(http.Get, "/")
     |> request.set_cookie(session.cookie_name, signed_sid)
@@ -92,7 +114,7 @@ pub fn expired_session_is_rejected_test() {
     pog.query(
       "UPDATE sessions SET expires_at = NOW() - INTERVAL '1 second' WHERE id = $1",
     )
-    |> pog.parameter(pog.text(sid))
+    |> pog.parameter(pog.text(session.id_to_string(sid)))
     |> pog.returning(decode.dynamic)
     |> pog.execute(tx)
 
@@ -176,7 +198,7 @@ pub fn list_and_revoke_sessions_uses_uuidv4_public_id_and_enforces_ownership_tes
     pog.query(
       "UPDATE sessions SET expires_at = NOW() - INTERVAL '1 minute' WHERE id = $1",
     )
-    |> pog.parameter(pog.text(expired_sid))
+    |> pog.parameter(pog.text(session.id_to_string(expired_sid)))
     |> pog.returning(decode.dynamic)
     |> pog.execute(tx)
 
@@ -192,9 +214,11 @@ pub fn list_and_revoke_sessions_uses_uuidv4_public_id_and_enforces_ownership_tes
   list.each(active_list, fn(info) {
     assert string.length(info.public_id) == 36
     assert string.slice(info.public_id, at_index: 14, length: 1) == "4"
-    assert info.public_id != sid1
-    assert info.public_id != sid2
-    assert info.public_id != sid3
+    assert info.public_id != session.id_to_string(sid1)
+    assert info.public_id != session.id_to_string(sid2)
+    assert info.public_id != session.id_to_string(sid3)
+    // ...and a public ID does not even parse as one
+    assert session.id_from_string(info.public_id) == Error(Nil)
   })
 
   assert list.count(active_list, fn(info) { info.is_current }) == 1
@@ -257,7 +281,7 @@ pub fn delete_expired_respects_batch_limit_and_keeps_active_sessions_test() {
         pog.query(
           "UPDATE sessions SET expires_at = NOW() - INTERVAL '1 minute' WHERE id = $1",
         )
-        |> pog.parameter(pog.text(sid))
+        |> pog.parameter(pog.text(session.id_to_string(sid)))
         |> pog.returning(decode.dynamic)
         |> pog.execute(tx)
       sid
@@ -313,7 +337,7 @@ pub fn session_cleanup_runs_periodically_and_publishes_revocations_test() {
         pog.query(
           "UPDATE sessions SET expires_at = NOW() - INTERVAL '5 minutes' WHERE id = $1",
         )
-        |> pog.parameter(pog.text(sid))
+        |> pog.parameter(pog.text(session.id_to_string(sid)))
         |> pog.returning(decode.dynamic)
         |> pog.execute(tx)
       sid
@@ -377,8 +401,8 @@ pub fn session_table_stores_only_token_digest_and_migrated_rows_still_work_test(
   // The raw cookie token is never stored; only its digest is.
   assert count_rows(raw_token) == 0
   let assert Some(sid) = session.session_id(authed_req, secret)
-  assert sid != raw_token
-  assert count_rows(sid) == 1
+  assert session.id_to_string(sid) != raw_token
+  assert count_rows(session.id_to_string(sid)) == 1
   assert session.current_user(authed_req, tx, secret) == Some(created)
 
   // A legacy row converted by the hash_session_ids migration SQL keeps

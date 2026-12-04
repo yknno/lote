@@ -9,6 +9,7 @@ import gleam/string
 import gleam/time/duration
 import gleam/time/timestamp
 import lote
+import lote/auth/session
 import lote/auth/user
 import lote/config
 import lote/db/post_repo
@@ -261,9 +262,25 @@ pub fn postgres_adapter_delivers_events_across_multiple_pubsub_instances_via_lis
     }
   })
 
-  pubsub.publish(node_a_revocation_bus, "revoked-session-xyz")
-  assert process.receive(rev_sub_a, 1000) == Ok("revoked-session-xyz")
-  assert process.receive(rev_sub_b, 1000) == Ok("revoked-session-xyz")
+  let assert Ok(revoked_sid) = session.id_from_string(string.repeat("ab", 32))
+  pubsub.publish(node_a_revocation_bus, revoked_sid)
+  assert process.receive(rev_sub_a, 1000) == Ok(revoked_sid)
+  assert process.receive(rev_sub_b, 1000) == Ok(revoked_sid)
+
+  // A notification that is not a well-formed session digest (a stray NOTIFY,
+  // a non-canonical encoding) is dropped by the listener. Notifications arrive
+  // in commit order, so the first thing subscribers see is the valid one sent
+  // after them.
+  let notify_revocation = fn(payload) {
+    pubsub.pg_notify(db, lote.session_revocations_channel, payload)
+  }
+  let assert Ok(Nil) = notify_revocation("revoked-session-xyz")
+  let assert Ok(Nil) =
+    notify_revocation(string.uppercase(session.id_to_string(revoked_sid)))
+  let assert Ok(next_sid) = session.id_from_string(string.repeat("cd", 32))
+  let assert Ok(Nil) = notify_revocation(session.id_to_string(next_sid))
+  assert process.receive(rev_sub_a, 1000) == Ok(next_sid)
+  assert process.receive(rev_sub_b, 1000) == Ok(next_sid)
 
   // 4. Malformed payload on channel is safely ignored without crashing the listener
   let assert Ok(Nil) =
