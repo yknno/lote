@@ -54,11 +54,16 @@ pub fn id_to_string(id: SessionId) -> String {
 /// from another node). Only the canonical form, 64 lowercase hex characters,
 /// is accepted, so `id_to_string` gives back exactly the input.
 pub fn id_from_string(raw: String) -> Result(SessionId, Nil) {
-  use digest <- result.try(bit_array.base16_decode(raw))
-  let id = encode_digest(digest)
-  case bit_array.byte_size(digest) == digest_size && id.digest == raw {
-    True -> Ok(id)
+  case string.byte_size(raw) == digest_size * 2 {
     False -> Error(Nil)
+    True -> {
+      use digest <- result.try(bit_array.base16_decode(raw))
+      let id = encode_digest(digest)
+      case id.digest == raw {
+        True -> Ok(id)
+        False -> Error(Nil)
+      }
+    }
   }
 }
 

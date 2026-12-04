@@ -27,6 +27,7 @@ pub fn session_id_parses_only_canonical_digests_test() {
   assert session.id_from_string(string.slice(digest, 0, 63)) == Error(Nil)
   assert session.id_from_string(string.slice(digest, 0, 62)) == Error(Nil)
   assert session.id_from_string(digest <> "00") == Error(Nil)
+  assert session.id_from_string(string.repeat("ab", 1024)) == Error(Nil)
   // Not hex, or hex in a non-canonical form
   assert session.id_from_string(string.replace(digest, "f", "g")) == Error(Nil)
   assert session.id_from_string(string.uppercase(digest)) == Error(Nil)
