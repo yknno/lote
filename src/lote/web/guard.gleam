@@ -123,6 +123,19 @@ pub fn ok_or_internal_error(
   }
 }
 
+/// Continue with the value of `result`, or answer with the response it
+/// carries. For validators that already decide how a failure is answered,
+/// such as an error page or a redirect back to an OAuth client.
+pub fn ok_or_response(
+  result: Result(a, wisp.Response),
+  next: fn(a) -> wisp.Response,
+) -> wisp.Response {
+  case result {
+    Ok(value) -> next(value)
+    Error(response) -> response
+  }
+}
+
 /// Log `error` and answer 500, so a failure that ends a request is never
 /// silently dropped.
 pub fn internal_error(action: String, error: e) -> wisp.Response {

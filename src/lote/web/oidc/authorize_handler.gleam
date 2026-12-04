@@ -22,7 +22,7 @@ import lote/oidc/token
 import lote/rate_limit
 import lote/web/auth/return_to
 import lote/web/client_ip
-import lote/web/csrf
+import lote/web/guard
 import lote/web/http_rate_limit
 import lote/web/oidc/authorize_view.{ConsentParams}
 import lote/web/rate_policy
@@ -159,87 +159,68 @@ fn handle_get(
   oidc_ctx: Oidc,
   client_ip: String,
 ) -> wisp.Response {
-  case parse_get_query(req) {
-    Error(resp) -> resp
-    Ok(params) ->
-      case validate_pre_redirect(oidc_ctx, params, client_ip) {
-        Error(resp) -> resp
-        Ok(pre) ->
-          case validate_oauth_params(oidc_ctx, pre, params) {
-            Error(resp) -> resp
-            Ok(validated) -> {
-              case parse_prompt_mode(list.key_find(params, "prompt")) {
-                Error(err_code) ->
-                  wisp.redirect(to: build_error_redirect(
-                    pre.redirect_uri,
-                    err_code,
-                    None,
-                    pre.state,
-                    oidc_ctx.issuer,
-                  ))
+  use params <- guard.ok_or_response(parse_get_query(req))
+  use pre <- guard.ok_or_response(validate_pre_redirect(
+    oidc_ctx,
+    params,
+    client_ip,
+  ))
+  use validated <- guard.ok_or_response(validate_oauth_params(
+    oidc_ctx,
+    pre,
+    params,
+  ))
+  use prompt_mode <- guard.ok_or_response(
+    parse_prompt_mode(list.key_find(params, "prompt"))
+    |> result.map_error(redirect_error(oidc_ctx, pre, _)),
+  )
+  case session.current_session(req, auth_ctx.db, auth_ctx.secret_key_base) {
+    Some(active) ->
+      handle_authenticated_get(
+        req,
+        auth_ctx,
+        oidc_ctx,
+        active.user,
+        pre,
+        validated,
+        prompt_mode,
+      )
+    None -> handle_anonymous_get(req, oidc_ctx, pre, prompt_mode)
+  }
+}
 
-                Ok(prompt_mode) ->
-                  case
-                    session.current_session(
-                      req,
-                      auth_ctx.db,
-                      auth_ctx.secret_key_base,
-                    )
-                  {
-                    None ->
-                      case prompt_mode {
-                        PromptNone ->
-                          wisp.redirect(to: build_error_redirect(
-                            pre.redirect_uri,
-                            "login_required",
-                            None,
-                            pre.state,
-                            oidc_ctx.issuer,
-                          ))
-                        PromptDefault | PromptConsent -> {
-                          let target = case req.query {
-                            Some(q) if q != "" -> "/oidc/authorize?" <> q
-                            _ -> "/oidc/authorize"
-                          }
-                          // `return_to.sanitize` が拒否する（主に上限バイト長を
-                          // 超える）場合、`login_redirect_path` は return_to を黙って
-                          // 落とし、ログイン後に `/` へ着地して認可フローが失われる。
-                          // redirect_uri は検証済みなので、クライアントへ明示的に
-                          // invalid_request を返す。
-                          case return_to.sanitize(Some(target)) {
-                            Some(safe_target) ->
-                              wisp.redirect(to: return_to.login_redirect_path(
-                                safe_target,
-                              ))
-                            None ->
-                              wisp.redirect(to: build_error_redirect(
-                                pre.redirect_uri,
-                                "invalid_request",
-                                Some(
-                                  "Authorization request is too long to resume after login",
-                                ),
-                                pre.state,
-                                oidc_ctx.issuer,
-                              ))
-                          }
-                        }
-                      }
-
-                    Some(active) ->
-                      handle_authenticated_get(
-                        req,
-                        auth_ctx,
-                        oidc_ctx,
-                        active.user,
-                        pre,
-                        validated,
-                        prompt_mode,
-                      )
-                  }
-              }
-            }
-          }
+/// Without a session the user logs in first and comes back to the same
+/// authorization request, unless `prompt=none` forbids showing any page.
+fn handle_anonymous_get(
+  req: wisp.Request,
+  oidc_ctx: Oidc,
+  pre: PreRedirectValidated,
+  prompt_mode: PromptMode,
+) -> wisp.Response {
+  case prompt_mode {
+    PromptNone -> redirect_error(oidc_ctx, pre, "login_required")
+    PromptDefault | PromptConsent -> {
+      let target = case req.query {
+        Some(q) if q != "" -> "/oidc/authorize?" <> q
+        _ -> "/oidc/authorize"
       }
+      // return_to に収まらない（主に上限バイト長を超える）リクエストを
+      // そのままログインへ送ると、ログイン後に `/` へ着地して認可フローが
+      // 失われる。redirect_uri は検証済みなので、クライアントへ明示的に
+      // invalid_request を返す。
+      case return_to.sanitize(Some(target)) {
+        Some(safe_target) ->
+          wisp.redirect(to: return_to.login_redirect_path(safe_target))
+        None ->
+          wisp.redirect(to: build_error_redirect(
+            pre.redirect_uri,
+            "invalid_request",
+            Some("Authorization request is too long to resume after login"),
+            pre.state,
+            oidc_ctx.issuer,
+          ))
+      }
+    }
   }
 }
 
@@ -252,89 +233,59 @@ fn handle_authenticated_get(
   validated: PostRedirectValidated,
   prompt_mode: PromptMode,
 ) -> wisp.Response {
-  case validate_client_visibility(oidc_ctx, pre, auth_user.id) {
-    Error(resp) -> resp
-    Ok(Nil) ->
-      case
-        grant.find_consent_for_audience(
-          oidc_ctx.db,
-          auth_user.id,
-          pre.client.id,
-          validated.audience,
-          oidc_ctx.issuer,
-        )
-      {
-        Error(_) -> wisp.internal_server_error()
-        Ok(found) -> {
-          let existing_scopes = case found {
-            Some(#(_, _, s)) -> set.intersection(s, pre.client.allowed_scopes)
-            None -> set.new()
-          }
-          case found, prompt_mode {
-            Some(#(consent_id, _, _)), PromptDefault
-            | Some(#(consent_id, _, _)), PromptNone
-            ->
-              case
-                scope.is_subset(validated.requested_scopes, existing_scopes)
-              {
-                True -> {
-                  use <- http_rate_limit.require_user_write(
-                    auth_ctx.rate_limiter,
-                    auth_user.id,
-                  )
-                  issue_code_and_redirect(
-                    req,
-                    oidc_ctx,
-                    consent_id,
-                    pre,
-                    validated,
-                  )
-                }
-                False ->
-                  case prompt_mode {
-                    PromptNone ->
-                      wisp.redirect(to: build_error_redirect(
-                        pre.redirect_uri,
-                        "consent_required",
-                        None,
-                        pre.state,
-                        oidc_ctx.issuer,
-                      ))
-                    PromptDefault | PromptConsent ->
-                      render_consent(
-                        req,
-                        auth_ctx,
-                        oidc_ctx,
-                        auth_user,
-                        pre,
-                        validated,
-                        existing_scopes,
-                      )
-                  }
-              }
+  use _ <- guard.ok_or_response(validate_client_visibility(
+    oidc_ctx,
+    pre,
+    auth_user.id,
+  ))
+  use found <- guard.ok_or_internal_error(
+    grant.find_consent_for_audience(
+      oidc_ctx.db,
+      auth_user.id,
+      pre.client.id,
+      validated.audience,
+      oidc_ctx.issuer,
+    ),
+    "look up consent",
+  )
+  let existing_scopes = case found {
+    Some(#(_, _, s)) -> set.intersection(s, pre.client.allowed_scopes)
+    None -> set.new()
+  }
+  let covered = scope.is_subset(validated.requested_scopes, existing_scopes)
 
-            None, PromptNone ->
-              wisp.redirect(to: build_error_redirect(
-                pre.redirect_uri,
-                "consent_required",
-                None,
-                pre.state,
-                oidc_ctx.issuer,
-              ))
-
-            _, PromptConsent | None, PromptDefault ->
-              render_consent(
-                req,
-                auth_ctx,
-                oidc_ctx,
-                auth_user,
-                pre,
-                validated,
-                existing_scopes,
-              )
-          }
-        }
-      }
+  // prompt=consent always shows the consent screen. Otherwise a stored
+  // consent that covers every requested scope is reused without UI; when
+  // there is none, prompt=none must fail rather than show a page.
+  case prompt_mode, found {
+    PromptConsent, _ ->
+      render_consent(
+        req,
+        auth_ctx,
+        oidc_ctx,
+        auth_user,
+        pre,
+        validated,
+        existing_scopes,
+      )
+    _, Some(#(consent_id, _, _)) if covered -> {
+      use <- http_rate_limit.require_user_write(
+        auth_ctx.rate_limiter,
+        auth_user.id,
+      )
+      issue_code_and_redirect(req, oidc_ctx, consent_id, pre, validated)
+    }
+    PromptNone, _ -> redirect_error(oidc_ctx, pre, "consent_required")
+    PromptDefault, _ ->
+      render_consent(
+        req,
+        auth_ctx,
+        oidc_ctx,
+        auth_user,
+        pre,
+        validated,
+        existing_scopes,
+      )
   }
 }
 
@@ -344,85 +295,56 @@ fn handle_post(
   oidc_ctx: Oidc,
   client_ip: String,
 ) -> wisp.Response {
-  use form <- wisp.require_form(req)
-  use _csrf <- csrf.require_form_token(
-    req,
+  use form <- guard.require_csrf_form(req, auth_ctx)
+  use active <- guard.require_session(req, auth_ctx)
+  use pre <- guard.ok_or_response(validate_pre_redirect(
+    oidc_ctx,
     form.values,
-    auth_ctx.secret_key_base,
-  )
-
-  case session.current_session(req, auth_ctx.db, auth_ctx.secret_key_base) {
-    None -> wisp.response(401)
-    Some(active) ->
-      case validate_pre_redirect(oidc_ctx, form.values, client_ip) {
-        Error(resp) -> resp
-        Ok(pre) ->
-          case validate_client_visibility(oidc_ctx, pre, active.user.id) {
-            Error(resp) -> resp
-            Ok(Nil) ->
-              case validate_oauth_params(oidc_ctx, pre, form.values) {
-                Error(resp) -> resp
-                Ok(validated) ->
-                  case list.key_find(form.values, "decision") {
-                    Ok("deny") ->
-                      wisp.redirect(to: build_error_redirect(
-                        pre.redirect_uri,
-                        "access_denied",
-                        None,
-                        pre.state,
-                        oidc_ctx.issuer,
-                      ))
-
-                    Ok("approve") -> {
-                      use <- http_rate_limit.require_user_write(
-                        auth_ctx.rate_limiter,
-                        active.user.id,
-                      )
-                      let consent_res = case
-                        validated.audience == oidc_ctx.issuer
-                      {
-                        True ->
-                          grant.upsert_consent(
-                            oidc_ctx.db,
-                            active.user.id,
-                            pre.client.id,
-                            validated.requested_scopes,
-                          )
-                          |> result.map(fn(r) { r.0 })
-                        False ->
-                          grant.ensure_consent_row(
-                            oidc_ctx.db,
-                            active.user.id,
-                            pre.client.id,
-                          )
-                          |> result.map(fn(r) { r.0 })
-                      }
-                      case consent_res {
-                        Error(_) -> wisp.internal_server_error()
-                        Ok(consent_id) ->
-                          issue_code_and_redirect(
-                            req,
-                            oidc_ctx,
-                            consent_id,
-                            pre,
-                            validated,
-                          )
-                      }
-                    }
-
-                    _ ->
-                      wisp.redirect(to: build_error_redirect(
-                        pre.redirect_uri,
-                        "invalid_request",
-                        None,
-                        pre.state,
-                        oidc_ctx.issuer,
-                      ))
-                  }
-              }
-          }
-      }
+    client_ip,
+  ))
+  use _ <- guard.ok_or_response(validate_client_visibility(
+    oidc_ctx,
+    pre,
+    active.user.id,
+  ))
+  use validated <- guard.ok_or_response(validate_oauth_params(
+    oidc_ctx,
+    pre,
+    form.values,
+  ))
+  case list.key_find(form.values, "decision") {
+    Ok("approve") ->
+      approve(req, auth_ctx, oidc_ctx, active.user, pre, validated)
+    Ok("deny") -> redirect_error(oidc_ctx, pre, "access_denied")
+    _ -> redirect_error(oidc_ctx, pre, "invalid_request")
   }
+}
+
+/// Records the user's approval on the consent screen and issues a code.
+fn approve(
+  req: wisp.Request,
+  auth_ctx: Auth,
+  oidc_ctx: Oidc,
+  auth_user: AuthUser,
+  pre: PreRedirectValidated,
+  validated: PostRedirectValidated,
+) -> wisp.Response {
+  use <- http_rate_limit.require_user_write(auth_ctx.rate_limiter, auth_user.id)
+  let recorded = case validated.audience == oidc_ctx.issuer {
+    True ->
+      grant.upsert_consent(
+        oidc_ctx.db,
+        auth_user.id,
+        pre.client.id,
+        validated.requested_scopes,
+      )
+      |> result.map(fn(r) { r.0 })
+    False ->
+      grant.ensure_consent_row(oidc_ctx.db, auth_user.id, pre.client.id)
+      |> result.map(fn(r) { r.0 })
+  }
+  use consent_id <- guard.ok_or_internal_error(recorded, "record consent")
+  issue_code_and_redirect(req, oidc_ctx, consent_id, pre, validated)
 }
 
 fn issue_code_and_redirect(
@@ -433,7 +355,7 @@ fn issue_code_and_redirect(
   validated: PostRedirectValidated,
 ) -> wisp.Response {
   let user_agent = request.get_header(req, "user-agent") |> result.unwrap("")
-  case
+  use #(raw_code, _grant_public_id) <- guard.ok_or_internal_error(
     token.issue_authorization_code(
       oidc_ctx.db,
       consent_id,
@@ -443,17 +365,31 @@ fn issue_code_and_redirect(
       validated.code_challenge,
       validated.nonce,
       user_agent,
-    )
-  {
-    Ok(#(raw_code, _grant_public_id)) ->
-      wisp.redirect(to: build_success_redirect(
-        pre.redirect_uri,
-        raw_code,
-        pre.state,
-        oidc_ctx.issuer,
-      ))
-    Error(_) -> wisp.internal_server_error()
-  }
+    ),
+    "issue authorization code",
+  )
+  wisp.redirect(to: build_success_redirect(
+    pre.redirect_uri,
+    raw_code,
+    pre.state,
+    oidc_ctx.issuer,
+  ))
+}
+
+/// Sends `error` back to the client's verified redirect URI (RFC 6749
+/// §4.1.2.1), together with `iss` and the client's `state`.
+fn redirect_error(
+  oidc_ctx: Oidc,
+  pre: PreRedirectValidated,
+  error: String,
+) -> wisp.Response {
+  wisp.redirect(to: build_error_redirect(
+    pre.redirect_uri,
+    error,
+    None,
+    pre.state,
+    oidc_ctx.issuer,
+  ))
 }
 
 fn render_consent(
@@ -465,9 +401,7 @@ fn render_consent(
   validated: PostRedirectValidated,
   existing_scopes: Set(Scope),
 ) -> wisp.Response {
-  let #(csrf_token, should_set_cookie) =
-    csrf.ensure_token(req, auth_ctx.secret_key_base)
-
+  use csrf_token <- guard.with_csrf_token(req, auth_ctx)
   authorize_view.consent_page(ConsentParams(
     current_user: auth_user,
     client: pre.client,
@@ -483,12 +417,6 @@ fn render_consent(
     nonce: validated.nonce,
     csrf_token:,
   ))
-  |> csrf.attach_cookie(
-    req,
-    csrf_token,
-    auth_ctx.secret_key_base,
-    should_set_cookie,
-  )
 }
 
 fn parse_get_query(
@@ -665,16 +593,7 @@ fn validate_client_visibility(
     pre.client.visibility == client.Private
     && pre.client.owner_user_id != Some(user_id)
   {
-    True ->
-      Error(
-        wisp.redirect(to: build_error_redirect(
-          pre.redirect_uri,
-          "access_denied",
-          None,
-          pre.state,
-          oidc_ctx.issuer,
-        )),
-      )
+    True -> Error(redirect_error(oidc_ctx, pre, "access_denied"))
     False -> Ok(Nil)
   }
 }
@@ -684,15 +603,7 @@ fn validate_oauth_params(
   pre: PreRedirectValidated,
   params: List(#(String, String)),
 ) -> Result(PostRedirectValidated, wisp.Response) {
-  let err_redirect = fn(code: String) {
-    wisp.redirect(to: build_error_redirect(
-      pre.redirect_uri,
-      code,
-      None,
-      pre.state,
-      oidc_ctx.issuer,
-    ))
-  }
+  let err_redirect = redirect_error(oidc_ctx, pre, _)
 
   use _ <- result.try(case list.key_find(params, "response_type") {
     Ok("code") -> Ok(Nil)
