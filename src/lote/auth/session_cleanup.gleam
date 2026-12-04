@@ -4,7 +4,7 @@ import gleam/list
 import gleam/otp/actor
 import gleam/otp/supervision
 import gleam/string
-import lote/auth/session
+import lote/auth/session.{type SessionId}
 import lote/realtime/pubsub.{type PubSub}
 import pog
 import wisp
@@ -24,7 +24,7 @@ type State {
   State(
     self: Subject(Message),
     db: pog.Connection,
-    session_revocations: PubSub(String),
+    session_revocations: PubSub(SessionId),
     interval_ms: Int,
     batch_limit: Int,
   )
@@ -32,7 +32,7 @@ type State {
 
 pub fn start(
   db: pog.Connection,
-  session_revocations: PubSub(String),
+  session_revocations: PubSub(SessionId),
   interval_ms: Int,
   batch_limit: Int,
 ) -> Result(actor.Started(Subject(Message)), actor.StartError) {
@@ -55,7 +55,7 @@ pub fn start(
 
 pub fn supervised(
   db: pog.Connection,
-  session_revocations: PubSub(String),
+  session_revocations: PubSub(SessionId),
   interval_ms: Int,
   batch_limit: Int,
 ) -> supervision.ChildSpecification(Subject(Message)) {
@@ -70,7 +70,7 @@ pub fn stop(cleaner: Subject(Message)) -> Nil {
 
 pub fn run_once(
   db: pog.Connection,
-  session_revocations: PubSub(String),
+  session_revocations: PubSub(SessionId),
   batch_limit: Int,
 ) -> Result(Int, pog.QueryError) {
   delete_batches(db, session_revocations, batch_limit, max_batches_per_tick, 0)
@@ -78,7 +78,7 @@ pub fn run_once(
 
 fn delete_batches(
   db: pog.Connection,
-  session_revocations: PubSub(String),
+  session_revocations: PubSub(SessionId),
   batch_limit: Int,
   remaining_batches: Int,
   acc_deleted: Int,

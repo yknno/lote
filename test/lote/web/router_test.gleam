@@ -862,9 +862,9 @@ pub fn sessions_routes_list_and_revoke_with_csrf_ownership_and_pubsub_test() {
   assert string.contains(list_body, "Current")
   assert string.contains(list_body, "/sessions/revoke-others")
   // Raw internal session IDs must NEVER appear in the rendered HTML
-  assert !string.contains(list_body, a1_sid)
-  assert !string.contains(list_body, a2_sid)
-  assert !string.contains(list_body, a3_sid)
+  assert !string.contains(list_body, session.id_to_string(a1_sid))
+  assert !string.contains(list_body, session.id_to_string(a2_sid))
+  assert !string.contains(list_body, session.id_to_string(a3_sid))
 
   let assert Ok(alice_sessions) =
     session.list_active_for_user(tx, alice.id, a1_sid)

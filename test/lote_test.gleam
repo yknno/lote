@@ -5,6 +5,7 @@ import gleam/http/request
 import gleam/http/response
 import gleam/int
 import gleam/option.{None, Some}
+import gleam/string
 import gleam/time/duration
 import gleam/time/timestamp
 import gleeunit
@@ -81,9 +82,10 @@ pub fn ws_init_authenticated_subscribes_to_revocations_and_stops_on_revocation_t
   let assert Ok(_payload) = process.receive(sent_frames, 100)
 
   // Revoking a different session ID keeps the connection alive
+  let assert Ok(other_sid) = session.id_from_string(string.repeat("0", 64))
   assert lote.ws_handle_message(
       state,
-      mist.Custom(lote.SessionRevoked("other-session-id")),
+      mist.Custom(lote.SessionRevoked(other_sid)),
       fn(_) { Nil },
     )
     == mist.continue(state)
@@ -126,7 +128,7 @@ pub fn ws_init_with_deleted_or_expired_session_unsubscribes_revocation_test() {
   // Delete the session row in DB while the client still holds the signed cookie
   let assert Ok(_) =
     pog.query("DELETE FROM sessions WHERE id = $1")
-    |> pog.parameter(pog.text(sid))
+    |> pog.parameter(pog.text(session.id_to_string(sid)))
     |> pog.returning(decode.dynamic)
     |> pog.execute(tx)
 
@@ -179,7 +181,7 @@ pub fn ws_periodic_recheck_closes_socket_when_revocation_notification_was_missed
   // (simulating a missed NOTIFY); the next recheck must close the socket.
   let assert Ok(_) =
     pog.query("DELETE FROM sessions WHERE id = $1")
-    |> pog.parameter(pog.text(sid))
+    |> pog.parameter(pog.text(session.id_to_string(sid)))
     |> pog.returning(decode.dynamic)
     |> pog.execute(tx)
   assert lote.ws_handle_message(state, mist.Custom(lote.SessionRecheck), fn(_) {
@@ -288,7 +290,7 @@ pub fn ws_stops_when_session_expires_via_timer_and_blocks_text_frames_after_expi
     pog.query(
       "UPDATE sessions SET expires_at = NOW() + INTERVAL '150 milliseconds' WHERE id = $1",
     )
-    |> pog.parameter(pog.text(sid))
+    |> pog.parameter(pog.text(session.id_to_string(sid)))
     |> pog.returning(decode.dynamic)
     |> pog.execute(tx)
 

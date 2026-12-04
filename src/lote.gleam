@@ -198,7 +198,7 @@ pub fn session_revocations_adapter(
   adapter_kind: config.PubSubAdapter,
   db: pog.Connection,
   database_url: String,
-) -> pubsub.Adapter(String) {
+) -> pubsub.Adapter(session.SessionId) {
   case adapter_kind {
     config.MemoryPubSub -> pubsub.Memory
     config.PostgresPubSub ->
@@ -206,13 +206,10 @@ pub fn session_revocations_adapter(
         db:,
         database_url:,
         channel: session_revocations_channel,
-        encode: fn(id) { id },
-        decode: fn(raw) {
-          case raw {
-            "" -> Error(Nil)
-            id -> Ok(id)
-          }
-        },
+        encode: session.id_to_string,
+        // Anything but a well-formed digest (including the empty string) is
+        // dropped by the listener instead of reaching WebSocket processes.
+        decode: session.id_from_string,
       )
   }
 }
@@ -352,7 +349,7 @@ pub const session_recheck_interval_ms = 60_000
 
 pub type WsMsg {
   ComponentMessage(server_component.ClientMessage(timeline.Msg))
-  SessionRevoked(String)
+  SessionRevoked(session.SessionId)
   SessionExpired
   SessionRecheck
 }
@@ -361,7 +358,7 @@ pub type WsState {
   WsState(
     component: lustre.Runtime(timeline.Msg),
     self: Subject(server_component.ClientMessage(timeline.Msg)),
-    session_id: Option(String),
+    session_id: Option(session.SessionId),
     session_expires_at: Option(Timestamp),
     expiry_subject: Option(Subject(Nil)),
     expiry_timer: Option(process.Timer),
