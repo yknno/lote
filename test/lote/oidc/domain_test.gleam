@@ -470,6 +470,20 @@ pub fn authorization_code_pkce_s256_and_replay_protection_test() {
   // Verify known RFC 7636 Appendix B test vector!
   assert challenge == "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
 
+  // A challenge that is not S256-shaped could never be redeemed, so no code
+  // is issued for it
+  assert token.issue_authorization_code(
+      tx,
+      consent_id,
+      allowed,
+      oidc.default_issuer,
+      redirect_uri,
+      challenge <> "A",
+      None,
+      "Mozilla/5.0 PKCE Test",
+    )
+    == Error(token.InvalidRequest("Invalid PKCE code_challenge"))
+
   let assert Ok(#(raw_code, grant_public_id)) =
     token.issue_authorization_code(
       tx,

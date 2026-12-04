@@ -347,6 +347,36 @@ pub fn end_to_end_login_return_to_consent_skip_step_up_and_token_exchange_test()
   assert list.key_find(pnone_q, "iss") == Ok(test_issuer)
   assert list.key_find(pnone_q, "state") == Ok("st_none")
 
+  // PKCE is checked before the session: anything but the S256 method with a
+  // 43-character base64url challenge goes back to the client as invalid_request
+  let pkce_error = fn(pkce_params: String) {
+    let resp =
+      dispatch(simulate.browser_request(
+        http.Get,
+        "/oidc/authorize?client_id="
+          <> conf_client.client_id
+          <> "&redirect_uri="
+          <> uri.percent_encode(web_redirect)
+          <> "&response_type=code&scope=posts%3Aread"
+          <> pkce_params,
+      ))
+    assert resp.status == 303
+    let #(_, query) = parse_location_query(resp)
+    list.key_find(query, "error")
+  }
+  let shorter = string.drop_end(challenge, 1)
+  assert pkce_error("&code_challenge=" <> challenge) == Ok("invalid_request")
+  assert pkce_error(
+      "&code_challenge=" <> challenge <> "&code_challenge_method=plain",
+    )
+    == Ok("invalid_request")
+  list.each([shorter, challenge <> "A", shorter <> "%2B"], fn(bad_challenge) {
+    assert pkce_error(
+        "&code_challenge=" <> bad_challenge <> "&code_challenge_method=S256",
+      )
+      == Ok("invalid_request")
+  })
+
   // Unauthenticated GET /oidc/authorize -> redirects to /auth/login?return_to=... preserving '+' in state!
   let authz_path =
     "/oidc/authorize?client_id="

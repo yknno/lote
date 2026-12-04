@@ -16,6 +16,7 @@ import lote/oidc.{type Oidc}
 import lote/oidc/cimd
 import lote/oidc/client.{type Client}
 import lote/oidc/grant
+import lote/oidc/pkce
 import lote/oidc/scope.{type Scope}
 import lote/oidc/token
 import lote/rate_limit
@@ -727,16 +728,18 @@ fn validate_oauth_params(
   )
 
   use code_challenge_method <- result.try(
-    case list.key_find(params, "code_challenge_method") {
-      Ok("S256") -> Ok("S256")
-      _ -> Error(err_redirect("invalid_request"))
+    case
+      list.key_find(params, "code_challenge_method") == Ok(pkce.s256_method)
+    {
+      True -> Ok(pkce.s256_method)
+      False -> Error(err_redirect("invalid_request"))
     },
   )
 
   use code_challenge <- result.try(
     case list.key_find(params, "code_challenge") {
       Ok(cc) ->
-        case is_base64url_43(cc) {
+        case pkce.is_valid_s256_challenge(cc) {
           True -> Ok(cc)
           False -> Error(err_redirect("invalid_request"))
         }
@@ -870,21 +873,6 @@ fn has_control_chars(s: String) -> Bool {
   |> list.any(fn(cp) {
     case string.utf_codepoint_to_int(cp) {
       byte if byte <= 0x1F || byte == 0x7F -> True
-      _ -> False
-    }
-  })
-}
-
-fn is_base64url_43(s: String) -> Bool {
-  string.length(s) == 43
-  && s
-  |> string.to_utf_codepoints
-  |> list.all(fn(cp) {
-    case string.utf_codepoint_to_int(cp) {
-      n if n >= 0x41 && n <= 0x5A -> True
-      n if n >= 0x61 && n <= 0x7A -> True
-      n if n >= 0x30 && n <= 0x39 -> True
-      0x2D | 0x5F -> True
       _ -> False
     }
   })

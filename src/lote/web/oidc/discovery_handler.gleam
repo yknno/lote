@@ -4,6 +4,7 @@ import gleam/json
 import gleam/list
 import gleam/option.{None}
 import gleam/uri
+import lote/oidc/pkce
 import wisp
 
 const discovery_cache_control = "public, max-age=300"
@@ -215,7 +216,10 @@ pub fn metadata_json(issuer: String) -> String {
         json.string,
       ),
     ),
-    #("code_challenge_methods_supported", json.array(["S256"], json.string)),
+    #(
+      "code_challenge_methods_supported",
+      json.array([pkce.s256_method], json.string),
+    ),
     #("authorization_response_iss_parameter_supported", json.bool(True)),
     #("client_id_metadata_document_supported", json.bool(True)),
     #("claims_parameter_supported", json.bool(False)),
