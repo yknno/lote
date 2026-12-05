@@ -114,7 +114,13 @@ fn handle_create(
   let via = Some(oidc.post_via(principal, oidc.ApiChannel))
 
   case
-    post_repo.create_with_via(oidc_ctx.db, principal.user.id, raw_body, via)
+    post_repo.create_with_attribution(
+      oidc_ctx.db,
+      principal.user.id,
+      raw_body,
+      via,
+      Some(principal.client_id),
+    )
   {
     Ok(created) -> {
       pubsub.publish(
@@ -126,6 +132,7 @@ fn handle_create(
           body: created.body,
           created_at: created.created_at,
           via: created.via,
+          via_client_id: created.via_client_id,
         )),
       )
 

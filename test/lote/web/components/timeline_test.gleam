@@ -77,6 +77,7 @@ fn to_timeline_post(
     body: row.body,
     created_at: row.created_at,
     via: row.via,
+    via_client_id: row.via_client_id,
   )
 }
 

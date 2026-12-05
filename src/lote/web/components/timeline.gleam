@@ -16,6 +16,7 @@ import lote/realtime/pubsub.{type PubSub}
 import lote/web/client_ip
 import lote/web/csrf
 import lote/web/rate_policy
+import lote/web/settings/posts_view
 import lote/web/time as web_time
 import lustre
 import lustre/attribute
@@ -38,6 +39,7 @@ pub type Post {
     body: String,
     created_at: Timestamp,
     via: Option(PostVia),
+    via_client_id: Option(String),
   )
 }
 
@@ -107,6 +109,7 @@ pub fn decode_post_event(
               body: row.body,
               created_at: row.created_at,
               via: row.via,
+              via_client_id: row.via_client_id,
             )),
           )
         Ok(None) -> Error(Nil)
@@ -211,6 +214,7 @@ fn row_to_post(row: post_repo.PostRow) -> Post {
     body: row.body,
     created_at: row.created_at,
     via: row.via,
+    via_client_id: row.via_client_id,
   )
 }
 
@@ -485,6 +489,7 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
                               body: row.body,
                               created_at: row.created_at,
                               via: row.via,
+                              via_client_id: row.via_client_id,
                             )
                           let #(newer, reloaded) = case head_id {
                             Some(after_id) ->
@@ -1324,7 +1329,10 @@ fn post_row(
         ],
         [html.text("#" <> short_id(post.id))],
       ),
-      via_badge(post.via),
+      via_badge(post.via, case current_user {
+        Some(u) if u.id == post.user_id -> post.via_client_id
+        _ -> None
+      }),
       web_time.lote_time(
         post.created_at,
         "ml-auto shrink-0 font-mono text-xs text-neutral-400 tabular-nums",
@@ -1342,7 +1350,10 @@ fn post_row(
   ])
 }
 
-fn via_badge(via: Option(PostVia)) -> Element(Msg) {
+fn via_badge(
+  via: Option(PostVia),
+  owner_client_id: Option(String),
+) -> Element(Msg) {
   case via {
     None -> element.none()
     Some(PostVia(kind:, label:)) -> {
@@ -1356,24 +1367,43 @@ fn via_badge(via: Option(PostVia)) -> Element(Msg) {
           [html.text(post_repo.via_kind_to_string(kind))],
         )
 
-      case label {
-        None -> kind_el
-        Some(lbl) ->
+      let inner = case label {
+        None -> [kind_el]
+        Some(lbl) -> [
+          kind_el,
           html.span(
-            [attribute.class("inline-flex min-w-0 items-baseline gap-1")],
             [
-              kind_el,
-              html.span(
-                [
-                  attribute.title(lbl),
-                  attribute.class(
-                    "max-w-40 truncate font-mono text-[11px] text-neutral-500",
-                  ),
-                ],
-                [html.bdi([], [html.text(lbl)])],
+              attribute.title(lbl),
+              attribute.class(
+                "max-w-40 truncate font-mono text-[11px] text-neutral-500",
               ),
             ],
+            [html.bdi([], [html.text(lbl)])],
+          ),
+        ]
+      }
+
+      case owner_client_id {
+        Some(cid) ->
+          html.a(
+            [
+              attribute.href(posts_view.client_posts_path(cid)),
+              attribute.title("View your posts from this client"),
+              attribute.class(
+                "inline-flex min-w-0 items-baseline gap-1 hover:underline",
+              ),
+            ],
+            inner,
           )
+        None ->
+          case label {
+            None -> kind_el
+            Some(_) ->
+              html.span(
+                [attribute.class("inline-flex min-w-0 items-baseline gap-1")],
+                inner,
+              )
+          }
       }
     }
   }

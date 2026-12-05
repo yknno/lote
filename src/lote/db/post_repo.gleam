@@ -6,6 +6,7 @@ import cake/select as s
 import cake/where as w
 import gleam/bit_array
 import gleam/dynamic/decode
+import gleam/int
 import gleam/json
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -24,6 +25,8 @@ pub const max_raw_body_bytes = 32_768
 
 pub const max_via_label_length = 255
 
+pub const max_via_client_id_length = 512
+
 pub type ViaKind {
   ViaBot
   ViaApp
@@ -32,6 +35,24 @@ pub type ViaKind {
 
 pub type PostVia {
   PostVia(kind: ViaKind, label: Option(String))
+}
+
+pub type UserPostFilter {
+  AllOwnPosts
+  WebOnlyPosts
+  ByClientId(String)
+}
+
+pub type ClientPostSummary {
+  ClientPostSummary(
+    client_id: String,
+    client_name: Option(String),
+    client_kind: Option(String),
+    client_owner_user_id: Option(Int),
+    last_via_kind: Option(ViaKind),
+    last_via_label: Option(String),
+    post_count: Int,
+  )
 }
 
 pub type BodyError {
@@ -52,6 +73,7 @@ pub type CreatedPost {
     body: String,
     created_at: Timestamp,
     via: Option(PostVia),
+    via_client_id: Option(String),
   )
 }
 
@@ -63,6 +85,7 @@ pub type PostRow {
     body: String,
     created_at: Timestamp,
     via: Option(PostVia),
+    via_client_id: Option(String),
   )
 }
 
@@ -162,14 +185,28 @@ pub fn create_with_via(
   body: String,
   via: Option(PostVia),
 ) -> Result(CreatedPost, CreateError) {
+  create_with_attribution(db, user_id, body, via, None)
+}
+
+pub fn create_with_attribution(
+  db: pog.Connection,
+  user_id: Int,
+  body: String,
+  via: Option(PostVia),
+  via_client_id: Option(String),
+) -> Result(CreatedPost, CreateError) {
   use body <- result.try(validate_body(body) |> result.map_error(InvalidBody))
 
   let #(via_kind_col, via_label_col) = normalize_via_columns(via)
+  let via_client_id_col = case via_kind_col {
+    None -> None
+    Some(_) -> normalize_via_client_id(via_client_id)
+  }
 
   let sql =
-    "INSERT INTO posts (user_id, body, via_kind, via_label)
-    VALUES ($1, $2, $3, $4)
-    RETURNING id, user_id, body, created_at, via_kind, via_label"
+    "INSERT INTO posts (user_id, body, via_kind, via_label, via_client_id)
+    VALUES ($1, $2, $3, $4, $5)
+    RETURNING id, user_id, body, created_at, via_kind, via_label, via_client_id"
 
   let decoder = {
     use id <- decode.field(0, uuid.decoder())
@@ -178,12 +215,14 @@ pub fn create_with_via(
     use created_at <- decode.field(3, timestamptz_decoder())
     use raw_kind <- decode.field(4, decode.optional(decode.string))
     use raw_label <- decode.field(5, decode.optional(decode.string))
+    use raw_client_id <- decode.field(6, decode.optional(decode.string))
     decode.success(CreatedPost(
       id:,
       user_id: uid,
       body:,
       created_at:,
       via: decode_via_columns(raw_kind, raw_label),
+      via_client_id: raw_client_id,
     ))
   }
 
@@ -193,6 +232,7 @@ pub fn create_with_via(
     |> pog.parameter(pog.text(body))
     |> pog.parameter(pog.nullable(pog.text, via_kind_col))
     |> pog.parameter(pog.nullable(pog.text, via_label_col))
+    |> pog.parameter(pog.nullable(pog.text, via_client_id_col))
     |> pog.returning(decoder)
     |> pog.execute(db)
 
@@ -321,6 +361,159 @@ pub fn delete(
   }
 }
 
+pub fn list_post_clients_for_user(
+  db: pog.Connection,
+  user_id: Int,
+) -> Result(List(ClientPostSummary), pog.QueryError) {
+  let sql =
+    "SELECT
+      p.via_client_id,
+      c.name,
+      c.kind,
+      c.owner_user_id,
+      (ARRAY_AGG(p.via_kind ORDER BY p.id DESC))[1] AS last_via_kind,
+      (ARRAY_AGG(p.via_label ORDER BY p.id DESC))[1] AS last_via_label,
+      COUNT(*)::bigint AS post_count
+    FROM posts p
+    LEFT JOIN oidc_clients c ON c.client_id = p.via_client_id
+    WHERE p.user_id = $1
+      AND p.via_client_id IS NOT NULL
+    GROUP BY p.via_client_id, c.name, c.kind, c.owner_user_id
+    ORDER BY MAX(p.id::text) DESC"
+
+  let decoder = {
+    use client_id <- decode.field(0, decode.string)
+    use client_name <- decode.field(1, decode.optional(decode.string))
+    use client_kind <- decode.field(2, decode.optional(decode.string))
+    use client_owner_user_id <- decode.field(3, decode.optional(decode.int))
+    use raw_last_kind <- decode.field(4, decode.optional(decode.string))
+    use last_via_label <- decode.field(5, decode.optional(decode.string))
+    use post_count <- decode.field(6, decode.int)
+    let last_via_kind = option.then(raw_last_kind, via_kind_from_string)
+    decode.success(ClientPostSummary(
+      client_id:,
+      client_name:,
+      client_kind:,
+      client_owner_user_id:,
+      last_via_kind:,
+      last_via_label:,
+      post_count:,
+    ))
+  }
+
+  pog.query(sql)
+  |> pog.parameter(pog.int(user_id))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+  |> result.map(fn(returned) { returned.rows })
+}
+
+pub fn list_for_user_page(
+  db: pog.Connection,
+  user_id: Int,
+  filter: UserPostFilter,
+  limit: Int,
+  before_id: Option(String),
+) -> Result(#(List(PostRow), Bool), pog.QueryError) {
+  let effective_limit = int.clamp(limit, min: 1, max: 100)
+  let fetch_limit = effective_limit + 1
+
+  let normalized_before = case before_id {
+    None -> Ok(None)
+    Some(raw) ->
+      case uuid.normalize(raw) {
+        Ok(norm) -> Ok(Some(norm))
+        Error(_) -> Error(Nil)
+      }
+  }
+
+  case normalized_before {
+    Error(_) -> Ok(#([], False))
+    Ok(before_opt) -> {
+      let query_res = case filter {
+        AllOwnPosts ->
+          pog.query(
+            "SELECT
+              p.id,
+              p.user_id,
+              u.name,
+              p.body,
+              p.created_at,
+              p.via_kind,
+              p.via_label,
+              p.via_client_id
+            FROM posts p
+            INNER JOIN users u ON u.id = p.user_id
+            WHERE p.user_id = $1
+              AND ($2::uuid IS NULL OR p.id < $2::uuid)
+            ORDER BY p.id DESC
+            LIMIT $3",
+          )
+          |> pog.parameter(pog.int(user_id))
+          |> pog.parameter(pog.nullable(pog.text, before_opt))
+          |> pog.parameter(pog.int(fetch_limit))
+          |> pog.returning(post_row_decoder())
+          |> pog.execute(db)
+
+        WebOnlyPosts ->
+          pog.query(
+            "SELECT
+              p.id,
+              p.user_id,
+              u.name,
+              p.body,
+              p.created_at,
+              p.via_kind,
+              p.via_label,
+              p.via_client_id
+            FROM posts p
+            INNER JOIN users u ON u.id = p.user_id
+            WHERE p.user_id = $1
+              AND p.via_client_id IS NULL
+              AND ($2::uuid IS NULL OR p.id < $2::uuid)
+            ORDER BY p.id DESC
+            LIMIT $3",
+          )
+          |> pog.parameter(pog.int(user_id))
+          |> pog.parameter(pog.nullable(pog.text, before_opt))
+          |> pog.parameter(pog.int(fetch_limit))
+          |> pog.returning(post_row_decoder())
+          |> pog.execute(db)
+
+        ByClientId(client_id) ->
+          pog.query(
+            "SELECT
+              p.id,
+              p.user_id,
+              u.name,
+              p.body,
+              p.created_at,
+              p.via_kind,
+              p.via_label,
+              p.via_client_id
+            FROM posts p
+            INNER JOIN users u ON u.id = p.user_id
+            WHERE p.user_id = $1
+              AND p.via_client_id = $2
+              AND ($3::uuid IS NULL OR p.id < $3::uuid)
+            ORDER BY p.id DESC
+            LIMIT $4",
+          )
+          |> pog.parameter(pog.int(user_id))
+          |> pog.parameter(pog.text(client_id))
+          |> pog.parameter(pog.nullable(pog.text, before_opt))
+          |> pog.parameter(pog.int(fetch_limit))
+          |> pog.returning(post_row_decoder())
+          |> pog.execute(db)
+      }
+
+      use returned <- result.map(query_res)
+      let rows = returned.rows
+      #(list.take(rows, effective_limit), list.length(rows) > effective_limit)
+    }
+  }
+}
+
 fn base_post_select() -> s.Select {
   s.new()
   |> s.from_table("posts")
@@ -337,6 +530,7 @@ fn base_post_select() -> s.Select {
     s.col("posts.created_at"),
     s.col("posts.via_kind"),
     s.col("posts.via_label"),
+    s.col("posts.via_client_id"),
   ])
 }
 
@@ -348,6 +542,7 @@ fn post_row_decoder() -> decode.Decoder(PostRow) {
   use created_at <- decode.field(4, timestamptz_decoder())
   use raw_kind <- decode.field(5, decode.optional(decode.string))
   use raw_label <- decode.field(6, decode.optional(decode.string))
+  use via_client_id <- decode.field(7, decode.optional(decode.string))
   decode.success(PostRow(
     id:,
     user_id:,
@@ -355,7 +550,21 @@ fn post_row_decoder() -> decode.Decoder(PostRow) {
     body:,
     created_at:,
     via: decode_via_columns(raw_kind, raw_label),
+    via_client_id:,
   ))
+}
+
+fn normalize_via_client_id(raw: Option(String)) -> Option(String) {
+  case raw {
+    None -> None
+    Some(value) -> {
+      let trimmed = string.trim(value)
+      case trimmed != "" && string.length(trimmed) <= max_via_client_id_length {
+        True -> Some(trimmed)
+        False -> None
+      }
+    }
+  }
 }
 
 fn normalize_via_columns(

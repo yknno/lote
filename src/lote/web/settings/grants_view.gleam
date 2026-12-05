@@ -165,6 +165,15 @@ pub fn index_page(
                   ),
                   html.a(
                     [
+                      attribute.href("/settings/posts"),
+                      attribute.class(
+                        "text-neutral-500 underline-offset-2 hover:text-neutral-950 hover:underline",
+                      ),
+                    ],
+                    [html.text("My posts")],
+                  ),
+                  html.a(
+                    [
                       attribute.href("/settings/clients"),
                       attribute.class(
                         "text-neutral-500 underline-offset-2 hover:text-neutral-950 hover:underline",

@@ -26,6 +26,7 @@ import lote/web/post/view as post_view
 import lote/web/sessions/handler as sessions_handler
 import lote/web/settings/clients_handler
 import lote/web/settings/grants_handler
+import lote/web/settings/posts_handler as settings_posts_handler
 import lustre/attribute
 import lustre/element
 import lustre/element/html
@@ -142,6 +143,8 @@ pub fn handle_request_with_oidc(
       clients_handler.handle_request(req, rest, auth_ctx, oidc_ctx)
     _, ["settings", "grants", ..rest] ->
       grants_handler.handle_request(req, rest, auth_ctx, oidc_ctx)
+    _, ["settings", "posts", ..rest] ->
+      settings_posts_handler.handle_request(req, rest, auth_ctx)
     _, ["auth", ..rest] ->
       auth_handler.handle_request(req, rest, auth_ctx, client_ip)
     _, [".well-known", ..rest] ->

@@ -128,6 +128,7 @@ pub fn post_event_codec_uses_compact_id_only_payloads_test() {
         123_456_789,
       ),
       via: None,
+      via_client_id: None,
     )
 
   let encoded_created = timeline.encode_post_event(timeline.Created(post))
@@ -181,6 +182,7 @@ pub fn postgres_adapter_delivers_events_across_multiple_pubsub_instances_via_lis
       body: created_row.body,
       created_at: created_row.created_at,
       via: created_row.via,
+      via_client_id: created_row.via_client_id,
     )
 
   // Start two independent Postgres-backed PubSub instances simulating two containers
