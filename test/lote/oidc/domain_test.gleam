@@ -11,6 +11,7 @@ import lote/oidc/cleanup
 import lote/oidc/client
 import lote/oidc/grant
 import lote/oidc/jwt
+import lote/oidc/redirect_uri
 import lote/oidc/scope
 import lote/oidc/token
 import lote/rate_limit
@@ -24,26 +25,23 @@ pub fn redirect_uri_validation_and_rfc8252_loopback_matching_test() {
   use tx <- test_helper.with_db
 
   // Valid redirect URIs
-  assert client.validate_redirect_uri("https://app.example.com/callback")
+  assert redirect_uri.validate("https://app.example.com/callback")
     == Ok("https://app.example.com/callback")
-  assert client.validate_redirect_uri("http://127.0.0.1:8080/cb")
+  assert redirect_uri.validate("http://127.0.0.1:8080/cb")
     == Ok("http://127.0.0.1:8080/cb")
-  assert client.validate_redirect_uri("http://[::1]:9000/cb")
+  assert redirect_uri.validate("http://[::1]:9000/cb")
     == Ok("http://[::1]:9000/cb")
-  assert client.validate_redirect_uri("http://localhost:3000/cb")
+  assert redirect_uri.validate("http://localhost:3000/cb")
     == Ok("http://localhost:3000/cb")
 
   // Invalid redirect URIs
-  let assert Error(_) = client.validate_redirect_uri("")
+  let assert Error(_) = redirect_uri.validate("")
+  let assert Error(_) = redirect_uri.validate(" https://app.example.com/cb ")
+  let assert Error(_) = redirect_uri.validate("http://app.example.com/cb")
+  let assert Error(_) = redirect_uri.validate("https://app.example.com/cb#frag")
   let assert Error(_) =
-    client.validate_redirect_uri(" https://app.example.com/cb ")
-  let assert Error(_) =
-    client.validate_redirect_uri("http://app.example.com/cb")
-  let assert Error(_) =
-    client.validate_redirect_uri("https://app.example.com/cb#frag")
-  let assert Error(_) =
-    client.validate_redirect_uri("https://user:pass@app.example.com/cb")
-  let assert Error(_) = client.validate_redirect_uri("customscheme://callback")
+    redirect_uri.validate("https://user:pass@app.example.com/cb")
+  let assert Error(_) = redirect_uri.validate("customscheme://callback")
 
   let assert Ok(alice) = user.create(tx, "RedirectOwner")
   let scopes = set.from_list([scope.OpenId, scope.PostsRead])
