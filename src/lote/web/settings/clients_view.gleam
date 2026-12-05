@@ -1,12 +1,13 @@
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
+import gleam/set
 import gleam/string
 import lote/auth/user.{type AuthUser}
 import lote/oidc/client.{type Client, type SecretInfo}
 import lote/oidc/scope
-import lote/web/csrf
 import lote/web/time as web_time
+import lote/web/ui
 import lustre/attribute
 import lustre/element
 import lustre/element/html
@@ -36,16 +37,7 @@ pub fn index_page(
   }
 
   let error_el = case error {
-    Some(msg) ->
-      html.div(
-        [
-          attribute.role("alert"),
-          attribute.class(
-            "mb-4 border border-red-300 bg-red-50 px-3 py-2 text-xs text-red-700",
-          ),
-        ],
-        [html.text(msg)],
-      )
+    Some(msg) -> ui.alert(ui.Danger, msg)
     None -> element.none()
   }
 
@@ -55,161 +47,51 @@ pub fn index_page(
   }
 
   let clients_list = case clients {
-    [] ->
-      html.p(
-        [
-          attribute.class(
-            "border-y border-neutral-200 py-6 text-xs text-neutral-400",
-          ),
-        ],
-        [html.text("No clients registered yet.")],
-      )
+    [] -> ui.empty_state("No clients registered yet.")
     _ ->
       html.ul(
-        [
-          attribute.class(
-            "divide-y divide-neutral-200 border-y border-neutral-200",
-          ),
-        ],
+        [attribute.class("flex flex-col gap-3")],
         list.map(clients, fn(pair) { client_row(pair.0, pair.1, csrf_token) }),
       )
   }
 
   let doc =
-    html.html([attribute.lang("ja"), attribute.class("bg-white")], [
-      html.head([], [
-        html.meta([attribute.charset("utf-8")]),
-        html.meta([
-          attribute.name("viewport"),
-          attribute.content("width=device-width, initial-scale=1"),
-        ]),
-        html.title([], "Clients - lote"),
-        html.link([
-          attribute.rel("stylesheet"),
-          attribute.href("/static/app.css"),
-        ]),
+    ui.app_page(
+      title: "Clients - lote",
+      user_name: current_user.name,
+      csrf_token:,
+      active: ui.NavClients,
+      head_extra: [
         html.script(
           [attribute.type_("module"), attribute.src("/static/lote-time.js")],
           "",
         ),
-      ]),
-      html.body([attribute.class("min-h-screen bg-white text-neutral-950")], [
-        html.div(
-          [
-            attribute.class(
-              "mx-auto min-h-screen max-w-2xl border-x border-neutral-200",
-            ),
-          ],
-          [
-            html.header(
-              [
-                attribute.class(
-                  "flex h-11 items-center justify-between border-b border-neutral-200 px-4",
-                ),
-              ],
-              [
-                html.a(
-                  [
-                    attribute.href("/"),
-                    attribute.class(
-                      "font-mono text-sm font-bold tracking-tight text-neutral-950",
-                    ),
-                  ],
-                  [html.text("lote")],
-                ),
-                html.div([attribute.class("flex items-center gap-3 text-xs")], [
-                  html.span([attribute.class("font-medium text-neutral-900")], [
-                    html.text(current_user.name),
-                  ]),
-                  html.a(
-                    [
-                      attribute.href("/"),
-                      attribute.class(
-                        "text-neutral-500 underline-offset-2 hover:text-neutral-950 hover:underline",
-                      ),
-                    ],
-                    [html.text("Timeline")],
-                  ),
-                  html.a(
-                    [
-                      attribute.href("/settings/grants"),
-                      attribute.class(
-                        "text-neutral-500 underline-offset-2 hover:text-neutral-950 hover:underline",
-                      ),
-                    ],
-                    [html.text("Grants")],
-                  ),
-                  html.a(
-                    [
-                      attribute.href("/sessions"),
-                      attribute.class(
-                        "text-neutral-500 underline-offset-2 hover:text-neutral-950 hover:underline",
-                      ),
-                    ],
-                    [html.text("Sessions")],
-                  ),
-                  html.form(
-                    [
-                      attribute.method("post"),
-                      attribute.action("/auth/logout"),
-                    ],
-                    [
-                      html.input([
-                        attribute.type_("hidden"),
-                        attribute.name(csrf.form_field_name),
-                        attribute.value(csrf_token),
-                      ]),
-                      html.button(
-                        [
-                          attribute.type_("submit"),
-                          attribute.class(
-                            "cursor-pointer text-neutral-500 underline-offset-2 hover:text-neutral-950 hover:underline",
-                          ),
-                        ],
-                        [html.text("Log out")],
-                      ),
-                    ],
-                  ),
-                ]),
-              ],
-            ),
-            html.main([attribute.class("px-4 py-6")], [
-              html.div([attribute.class("mb-5")], [
-                html.h1(
-                  [attribute.class("text-sm font-semibold text-neutral-950")],
-                  [html.text("Subordinate Bots & Apps")],
-                ),
-                html.p(
-                  [attribute.class("mt-0.5 font-mono text-xs text-neutral-400")],
-                  [html.text(count_label)],
-                ),
-              ]),
-              error_el,
-              revealed_el,
-              create_bot_section(csrf_token),
-              create_app_section(csrf_token),
-              clients_list,
-            ]),
-          ],
+      ],
+      content: [
+        ui.page_heading(
+          "Subordinate Bots & Apps",
+          Some("Bots and OAuth apps that can act on your account."),
+          Some(count_label),
         ),
-      ]),
-    ])
-    |> element.to_document_string
+        error_el,
+        revealed_el,
+        html.section([attribute.class("mb-10")], [clients_list]),
+        html.section([], [
+          ui.section_heading("Add a client", None),
+          html.div([attribute.class("flex flex-col gap-3")], [
+            create_bot_section(csrf_token),
+            create_app_section(csrf_token),
+          ]),
+        ]),
+      ],
+    )
 
   wisp.html_response(doc, status)
 }
 
 fn revealed_secret_banner(rev: RevealedSecret) -> element.Element(Nil) {
   let name_line = case rev.client_name {
-    Some(name) ->
-      html.div([attribute.class("flex flex-col gap-0.5")], [
-        html.span([attribute.class("text-[11px] text-neutral-500")], [
-          html.text("Client Name"),
-        ]),
-        html.span([attribute.class("text-xs font-medium text-neutral-950")], [
-          html.text(name),
-        ]),
-      ])
+    Some(name) -> secret_field("Client Name", html.span([], [html.text(name)]))
     None -> element.none()
   }
 
@@ -222,108 +104,83 @@ fn revealed_secret_banner(rev: RevealedSecret) -> element.Element(Nil) {
     [
       attribute.role("region"),
       attribute.attribute("aria-label", "One-time client secret"),
-      attribute.class("mb-6 border-2 border-neutral-950 bg-neutral-50 p-4"),
+      attribute.class(
+        "mb-8 border border-warn-line bg-warn-soft p-5 text-warn-ink",
+      ),
     ],
     [
-      html.p([attribute.class("text-xs font-semibold text-neutral-950")], [
-        html.text(rev.heading),
-      ]),
-      html.p([attribute.class("mt-1 text-xs text-neutral-600")], [
+      html.p([attribute.class("font-semibold")], [html.text(rev.heading)]),
+      html.p([attribute.class("mt-1")], [
         html.text(
           "Copy and store this client secret now. It is displayed only once and cannot be viewed again.",
         ),
       ]),
-      html.div([attribute.class("mt-3 flex flex-col gap-2.5")], [
+      html.div([attribute.class("mt-4 flex flex-col gap-3")], [
         name_line,
-        html.div([attribute.class("flex flex-col gap-0.5")], [
-          html.span([attribute.class("text-[11px] text-neutral-500")], [
-            html.text("Client ID"),
-          ]),
+        secret_field(
+          "Client ID",
           html.code(
             [
               attribute.attribute("data-client-id", rev.client_id),
               attribute.class(
-                "block break-all border border-neutral-300 bg-white px-2.5 py-1.5 font-mono text-xs text-neutral-950",
+                "block break-all border border-line-strong bg-surface px-3 py-2 font-mono text-xs text-ink",
               ),
             ],
             [html.text(rev.client_id)],
           ),
-        ]),
-        html.div([attribute.class("flex flex-col gap-0.5")], [
-          html.span([attribute.class("text-[11px] text-neutral-500")], [
-            html.text("Client Secret" <> label_suffix),
-          ]),
+        ),
+        secret_field(
+          "Client Secret" <> label_suffix,
           html.code(
             [
               attribute.attribute("data-client-secret", rev.raw_secret),
               attribute.class(
-                "block break-all border border-neutral-950 bg-white px-2.5 py-1.5 font-mono text-xs font-medium text-neutral-950",
+                "block break-all border-2 border-warn-line bg-surface px-3 py-2 font-mono text-xs font-medium text-ink",
               ),
             ],
             [html.text(rev.raw_secret)],
           ),
-        ]),
+        ),
       ]),
     ],
   )
 }
 
+fn secret_field(
+  label: String,
+  value: element.Element(Nil),
+) -> element.Element(Nil) {
+  html.div([attribute.class("flex flex-col gap-1")], [
+    html.span([attribute.class("text-xs font-medium")], [html.text(label)]),
+    value,
+  ])
+}
+
 fn create_bot_section(csrf_token: String) -> element.Element(Nil) {
-  let scope_checkboxes =
+  let scope_options =
     list.map(scope.bot_assignable(), fn(sc) {
-      let sc_str = scope.to_string(sc)
-      let default_checked = sc == scope.PostsRead
-      html.label(
-        [
-          attribute.class(
-            "inline-flex cursor-pointer items-center gap-1.5 border border-neutral-300 bg-white px-2.5 py-1 font-mono text-xs text-neutral-800 hover:border-neutral-950",
-          ),
-        ],
-        [
-          html.input([
-            attribute.type_("checkbox"),
-            attribute.name("scopes"),
-            attribute.value(sc_str),
-            attribute.checked(default_checked),
-            attribute.class("accent-neutral-950"),
-          ]),
-          html.span([], [html.text(sc_str)]),
-        ],
-      )
+      #(scope.to_string(sc), sc == scope.PostsRead)
     })
 
-  html.section(
-    [attribute.class("mb-6 border border-neutral-200 bg-neutral-50/60 p-4")],
+  ui.disclosure(
+    "Create subordinate bot",
+    Some(
+      "Subordinate bots authenticate via OAuth 2.0 client_credentials and act on your personal account within the selected scopes.",
+    ),
+    False,
     [
-      html.h2([attribute.class("text-xs font-semibold text-neutral-950")], [
-        html.text("Create subordinate bot"),
-      ]),
-      html.p([attribute.class("mt-0.5 text-xs text-neutral-500")], [
-        html.text(
-          "Subordinate bots authenticate via OAuth 2.0 client_credentials and act on your personal account within the selected scopes.",
-        ),
-      ]),
       html.form(
         [
           attribute.method("post"),
           attribute.action("/settings/clients/bots"),
-          attribute.class("mt-3 flex flex-col gap-3"),
+          attribute.class("flex flex-col gap-5"),
         ],
         [
-          html.input([
-            attribute.type_("hidden"),
-            attribute.name(csrf.form_field_name),
-            attribute.value(csrf_token),
-          ]),
-          html.div([attribute.class("grid grid-cols-1 gap-3 sm:grid-cols-2")], [
-            html.div([attribute.class("flex flex-col gap-1")], [
-              html.label(
-                [
-                  attribute.for("bot_name"),
-                  attribute.class("text-xs text-neutral-600"),
-                ],
-                [html.text("Bot name")],
-              ),
+          ui.csrf_input(csrf_token),
+          html.div([attribute.class("grid grid-cols-1 gap-4 sm:grid-cols-2")], [
+            ui.field(
+              "Bot name",
+              "bot_name",
               html.input([
                 attribute.id("bot_name"),
                 attribute.type_("text"),
@@ -331,49 +188,27 @@ fn create_bot_section(csrf_token: String) -> element.Element(Nil) {
                 attribute.required(True),
                 attribute.maxlength(100),
                 attribute.placeholder("Release notifier"),
-                attribute.class(
-                  "w-full border border-neutral-300 bg-white px-2.5 py-1.5 text-sm text-neutral-950 placeholder:text-neutral-400 focus:border-neutral-950 focus:outline-none",
-                ),
+                attribute.class(ui.input_class),
               ]),
-            ]),
-            html.div([attribute.class("flex flex-col gap-1")], [
-              html.label(
-                [
-                  attribute.for("bot_secret_label"),
-                  attribute.class("text-xs text-neutral-600"),
-                ],
-                [html.text("Secret label (optional)")],
-              ),
+            ),
+            ui.field(
+              "Secret label (optional)",
+              "bot_secret_label",
               html.input([
                 attribute.id("bot_secret_label"),
                 attribute.type_("text"),
                 attribute.name("secret_label"),
                 attribute.maxlength(100),
                 attribute.placeholder("default"),
-                attribute.class(
-                  "w-full border border-neutral-300 bg-white px-2.5 py-1.5 text-sm text-neutral-950 placeholder:text-neutral-400 focus:border-neutral-950 focus:outline-none",
-                ),
+                attribute.class(ui.input_class),
               ]),
-            ]),
-          ]),
-          html.div([attribute.class("flex flex-col gap-1.5")], [
-            html.span([attribute.class("text-xs text-neutral-600")], [
-              html.text("Scopes"),
-            ]),
-            html.div(
-              [attribute.class("flex flex-wrap gap-2")],
-              scope_checkboxes,
             ),
           ]),
+          ui.checkbox_group("Scopes", "scopes", scope_options),
           html.div([], [
-            html.button(
-              [
-                attribute.type_("submit"),
-                attribute.class(
-                  "cursor-pointer bg-neutral-950 px-4 py-1.5 text-xs font-medium text-white hover:bg-neutral-800",
-                ),
-              ],
-              [html.text("Create subordinate bot")],
+            ui.button_primary(
+              [attribute.type_("submit")],
+              "Create subordinate bot",
             ),
           ]),
         ],
@@ -383,64 +218,30 @@ fn create_bot_section(csrf_token: String) -> element.Element(Nil) {
 }
 
 fn create_app_section(csrf_token: String) -> element.Element(Nil) {
-  let scope_checkboxes =
+  let scope_options =
     list.map(scope.all(), fn(sc) {
-      let sc_str = scope.to_string(sc)
-      let default_checked = sc == scope.OpenId || sc == scope.PostsRead
-      html.label(
-        [
-          attribute.class(
-            "inline-flex cursor-pointer items-center gap-1.5 border border-neutral-300 bg-white px-2.5 py-1 font-mono text-xs text-neutral-800 hover:border-neutral-950",
-          ),
-        ],
-        [
-          html.input([
-            attribute.type_("checkbox"),
-            attribute.name("scopes"),
-            attribute.value(sc_str),
-            attribute.checked(default_checked),
-            attribute.class("accent-neutral-950"),
-          ]),
-          html.span([], [html.text(sc_str)]),
-        ],
-      )
+      #(scope.to_string(sc), sc == scope.OpenId || sc == scope.PostsRead)
     })
 
-  let select_class =
-    "w-full border border-neutral-300 bg-white px-2.5 py-1.5 text-sm text-neutral-950 focus:border-neutral-950 focus:outline-none"
-
-  html.section(
-    [attribute.class("mb-6 border border-neutral-200 bg-neutral-50/60 p-4")],
+  ui.disclosure(
+    "Register OAuth App",
+    Some(
+      "Register an OAuth 2.1 / OIDC application using Authorization Code with PKCE.",
+    ),
+    False,
     [
-      html.h2([attribute.class("text-xs font-semibold text-neutral-950")], [
-        html.text("Register OAuth App"),
-      ]),
-      html.p([attribute.class("mt-0.5 text-xs text-neutral-500")], [
-        html.text(
-          "Register an OAuth 2.1 / OIDC application using Authorization Code with PKCE.",
-        ),
-      ]),
       html.form(
         [
           attribute.method("post"),
           attribute.action("/settings/clients/apps"),
-          attribute.class("mt-3 flex flex-col gap-3"),
+          attribute.class("flex flex-col gap-5"),
         ],
         [
-          html.input([
-            attribute.type_("hidden"),
-            attribute.name(csrf.form_field_name),
-            attribute.value(csrf_token),
-          ]),
-          html.div([attribute.class("grid grid-cols-1 gap-3 sm:grid-cols-2")], [
-            html.div([attribute.class("flex flex-col gap-1")], [
-              html.label(
-                [
-                  attribute.for("app_name"),
-                  attribute.class("text-xs text-neutral-600"),
-                ],
-                [html.text("App name")],
-              ),
+          ui.csrf_input(csrf_token),
+          html.div([attribute.class("grid grid-cols-1 gap-4 sm:grid-cols-2")], [
+            ui.field(
+              "App name",
+              "app_name",
               html.input([
                 attribute.id("app_name"),
                 attribute.type_("text"),
@@ -448,24 +249,17 @@ fn create_app_section(csrf_token: String) -> element.Element(Nil) {
                 attribute.required(True),
                 attribute.maxlength(100),
                 attribute.placeholder("My OAuth App"),
-                attribute.class(
-                  "w-full border border-neutral-300 bg-white px-2.5 py-1.5 text-sm text-neutral-950 placeholder:text-neutral-400 focus:border-neutral-950 focus:outline-none",
-                ),
+                attribute.class(ui.input_class),
               ]),
-            ]),
-            html.div([attribute.class("flex flex-col gap-1")], [
-              html.label(
-                [
-                  attribute.for("app_client_type"),
-                  attribute.class("text-xs text-neutral-600"),
-                ],
-                [html.text("Client type")],
-              ),
+            ),
+            ui.field(
+              "Client type",
+              "app_client_type",
               html.select(
                 [
                   attribute.id("app_client_type"),
                   attribute.name("client_type"),
-                  attribute.class(select_class),
+                  attribute.class(ui.input_class),
                 ],
                 [
                   html.option(
@@ -475,20 +269,15 @@ fn create_app_section(csrf_token: String) -> element.Element(Nil) {
                   html.option([attribute.value("public")], "Public (PKCE only)"),
                 ],
               ),
-            ]),
-            html.div([attribute.class("flex flex-col gap-1")], [
-              html.label(
-                [
-                  attribute.for("app_application_type"),
-                  attribute.class("text-xs text-neutral-600"),
-                ],
-                [html.text("Application type")],
-              ),
+            ),
+            ui.field(
+              "Application type",
+              "app_application_type",
               html.select(
                 [
                   attribute.id("app_application_type"),
                   attribute.name("application_type"),
-                  attribute.class(select_class),
+                  attribute.class(ui.input_class),
                 ],
                 [
                   html.option(
@@ -498,20 +287,15 @@ fn create_app_section(csrf_token: String) -> element.Element(Nil) {
                   html.option([attribute.value("native")], "Native"),
                 ],
               ),
-            ]),
-            html.div([attribute.class("flex flex-col gap-1")], [
-              html.label(
-                [
-                  attribute.for("app_visibility"),
-                  attribute.class("text-xs text-neutral-600"),
-                ],
-                [html.text("Visibility")],
-              ),
+            ),
+            ui.field(
+              "Visibility",
+              "app_visibility",
               html.select(
                 [
                   attribute.id("app_visibility"),
                   attribute.name("visibility"),
-                  attribute.class(select_class),
+                  attribute.class(ui.input_class),
                 ],
                 [
                   html.option(
@@ -521,16 +305,11 @@ fn create_app_section(csrf_token: String) -> element.Element(Nil) {
                   html.option([attribute.value("public")], "Public (any user)"),
                 ],
               ),
-            ]),
-          ]),
-          html.div([attribute.class("flex flex-col gap-1")], [
-            html.label(
-              [
-                attribute.for("app_redirect_uris"),
-                attribute.class("text-xs text-neutral-600"),
-              ],
-              [html.text("Redirect URIs (one per line)")],
             ),
+          ]),
+          ui.field(
+            "Redirect URIs (one per line)",
+            "app_redirect_uris",
             html.textarea(
               [
                 attribute.id("app_redirect_uris"),
@@ -540,32 +319,14 @@ fn create_app_section(csrf_token: String) -> element.Element(Nil) {
                 attribute.placeholder(
                   "https://app.example.com/callback\nhttp://127.0.0.1:3000/callback",
                 ),
-                attribute.class(
-                  "w-full border border-neutral-300 bg-white px-2.5 py-1.5 font-mono text-xs text-neutral-950 placeholder:text-neutral-400 focus:border-neutral-950 focus:outline-none",
-                ),
+                attribute.class(ui.textarea_mono_class),
               ],
               "",
             ),
-          ]),
-          html.div([attribute.class("flex flex-col gap-1.5")], [
-            html.span([attribute.class("text-xs text-neutral-600")], [
-              html.text("Allowed scopes"),
-            ]),
-            html.div(
-              [attribute.class("flex flex-wrap gap-2")],
-              scope_checkboxes,
-            ),
-          ]),
+          ),
+          ui.checkbox_group("Allowed scopes", "scopes", scope_options),
           html.div([], [
-            html.button(
-              [
-                attribute.type_("submit"),
-                attribute.class(
-                  "cursor-pointer bg-neutral-950 px-4 py-1.5 text-xs font-medium text-white hover:bg-neutral-800",
-                ),
-              ],
-              [html.text("Register OAuth App")],
-            ),
+            ui.button_primary([attribute.type_("submit")], "Register OAuth App"),
           ]),
         ],
       ),
@@ -579,47 +340,40 @@ fn client_row(
   csrf_token: String,
 ) -> element.Element(Nil) {
   let badges = case c.kind {
-    client.SubordinateBot -> [badge_span(kind_label(c.kind))]
+    client.SubordinateBot -> [ui.badge(kind_label(c.kind), ui.Accent)]
     client.ConfidentialApp | client.PublicApp | client.Cimd -> [
-      badge_span(kind_label(c.kind)),
-      badge_span(visibility_label(c.visibility)),
-      badge_span(application_type_label(c.application_type)),
+      ui.badge(kind_label(c.kind), ui.Accent),
+      ui.badge(visibility_label(c.visibility), ui.Neutral),
+      ui.badge(application_type_label(c.application_type), ui.Neutral),
     ]
   }
 
-  let scope_str = scope.format_space_delimited(c.allowed_scopes)
+  let scope_badges =
+    scope.all()
+    |> list.filter(fn(sc) { set.contains(c.allowed_scopes, sc) })
+    |> list.map(fn(sc) { ui.code_badge(scope.to_string(sc), ui.Accent) })
 
   let redirect_uris_el = case c.kind, c.redirect_uris {
     client.SubordinateBot, _ | _, [] -> element.none()
     _, uris ->
-      html.div([attribute.class("mt-2 flex flex-col gap-1")], [
-        html.span([attribute.class("text-[11px] text-neutral-500")], [
-          html.text("Redirect URIs"),
-        ]),
+      detail_row(
+        "Redirect URIs",
         html.ul(
-          [
-            attribute.class(
-              "flex flex-col gap-0.5 font-mono text-xs text-neutral-700",
-            ),
-          ],
+          [attribute.class("flex flex-col gap-0.5 font-mono text-xs text-ink")],
           list.map(uris, fn(u) {
             html.li([attribute.class("break-all")], [html.text(u)])
           }),
         ),
-      ])
+      )
   }
 
   let secrets_section = case c.kind {
     client.SubordinateBot | client.ConfidentialApp ->
-      html.div([attribute.class("mt-3 border-t border-neutral-100 pt-2.5")], [
+      html.div([attribute.class("mt-4 border-t border-line pt-4")], [
         html.div(
+          [attribute.class("flex flex-wrap items-center justify-between gap-2")],
           [
-            attribute.class(
-              "flex flex-wrap items-center justify-between gap-2 text-xs",
-            ),
-          ],
-          [
-            html.span([attribute.class("font-medium text-neutral-700")], [
+            html.span([attribute.class("font-medium text-ink")], [
               html.text("Client secrets"),
             ]),
             add_secret_form(c.client_id, csrf_token),
@@ -627,13 +381,12 @@ fn client_row(
         ),
         case secrets {
           [] ->
-            html.p(
-              [attribute.class("mt-1.5 font-mono text-xs text-neutral-400")],
-              [html.text("No active secrets.")],
-            )
+            html.p([attribute.class("mt-2 text-sm text-ink-subtle")], [
+              html.text("No active secrets."),
+            ])
           _ ->
             html.ul(
-              [attribute.class("mt-2 divide-y divide-neutral-100")],
+              [attribute.class("mt-2 divide-y divide-line")],
               list.map(secrets, fn(s) { secret_row(c.client_id, s, csrf_token) }),
             )
         },
@@ -643,7 +396,7 @@ fn client_row(
       html.p(
         [
           attribute.class(
-            "mt-3 border-t border-neutral-100 pt-2.5 font-mono text-xs text-neutral-400",
+            "mt-4 border-t border-line pt-4 text-sm text-ink-subtle",
           ),
         ],
         [html.text("Public client (PKCE only — no client secret)")],
@@ -652,69 +405,65 @@ fn client_row(
     client.Cimd -> element.none()
   }
 
-  html.li([attribute.class("py-4")], [
-    html.div([attribute.class("flex items-center justify-between gap-2")], [
-      html.div([attribute.class("flex min-w-0 flex-wrap items-center gap-2")], [
-        html.span(
-          [attribute.class("truncate text-sm font-medium text-neutral-950")],
-          [html.text(c.name)],
+  html.li([], [
+    ui.card([], [
+      html.div([attribute.class("flex items-start justify-between gap-3")], [
+        html.div(
+          [attribute.class("flex min-w-0 flex-wrap items-center gap-2")],
+          [
+            html.h3(
+              [attribute.class("truncate text-base font-semibold text-ink")],
+              [
+                html.text(c.name),
+              ],
+            ),
+            ..badges
+          ],
         ),
-        ..badges
+        html.form(
+          [
+            attribute.method("post"),
+            attribute.action("/settings/clients/" <> c.client_id <> "/delete"),
+          ],
+          [
+            ui.csrf_input(csrf_token),
+            ui.button_danger_quiet([attribute.type_("submit")], "Delete"),
+          ],
+        ),
       ]),
-      html.form(
-        [
-          attribute.method("post"),
-          attribute.action("/settings/clients/" <> c.client_id <> "/delete"),
-        ],
-        [
-          html.input([
-            attribute.type_("hidden"),
-            attribute.name(csrf.form_field_name),
-            attribute.value(csrf_token),
+      html.dl([attribute.class("mt-4 flex flex-col gap-3")], [
+        detail_row(
+          "Client ID",
+          html.code([attribute.class("font-mono text-xs break-all text-ink")], [
+            html.text(c.client_id),
           ]),
-          html.button(
-            [
-              attribute.type_("submit"),
-              attribute.class(
-                "cursor-pointer text-xs text-neutral-400 underline-offset-2 hover:text-red-600 hover:underline",
-              ),
-            ],
-            [html.text("Delete")],
-          ),
-        ],
-      ),
-    ]),
-    html.div(
-      [
-        attribute.class(
-          "mt-1 flex flex-wrap items-baseline gap-x-3 gap-y-1 font-mono text-xs text-neutral-500 tabular-nums",
         ),
-      ],
-      [
-        html.span([attribute.class("text-neutral-900")], [
-          html.text(c.client_id),
-        ]),
-        html.span([], [html.text("scopes: " <> scope_str)]),
-        html.span([attribute.class("text-neutral-400")], [
-          html.text("Created "),
-          web_time.lote_time(c.created_at, ""),
-        ]),
-      ],
-    ),
-    redirect_uris_el,
-    secrets_section,
+        detail_row(
+          "Scopes",
+          html.div([attribute.class("flex flex-wrap gap-1.5")], scope_badges),
+        ),
+        redirect_uris_el,
+        detail_row(
+          "Created",
+          html.span([attribute.class("text-ink-muted tabular-nums")], [
+            web_time.lote_time(c.created_at, ""),
+          ]),
+        ),
+      ]),
+      secrets_section,
+    ]),
   ])
 }
 
-fn badge_span(label: String) -> element.Element(Nil) {
-  html.span(
-    [
-      attribute.class(
-        "border border-neutral-300 bg-neutral-50 px-1.5 py-0.5 font-mono text-[10px] font-medium text-neutral-700",
-      ),
-    ],
-    [html.text(label)],
-  )
+/// One label/value pair of a client card.
+fn detail_row(
+  label: String,
+  value: element.Element(Nil),
+) -> element.Element(Nil) {
+  html.div([attribute.class("grid grid-cols-1 gap-1 sm:grid-cols-[8rem_1fr]")], [
+    html.dt([attribute.class("text-ink-subtle")], [html.text(label)]),
+    html.dd([attribute.class("min-w-0")], [value]),
+  ])
 }
 
 fn secret_row(
@@ -724,8 +473,7 @@ fn secret_row(
 ) -> element.Element(Nil) {
   let label_el = case s.label {
     "" -> element.none()
-    lbl ->
-      html.span([attribute.class("text-xs text-neutral-700")], [html.text(lbl)])
+    lbl -> html.span([attribute.class("text-ink")], [html.text(lbl)])
   }
 
   let used_el = case s.last_used_at {
@@ -749,16 +497,16 @@ fn secret_row(
   html.li(
     [
       attribute.class(
-        "flex flex-wrap items-center justify-between gap-2 py-1.5 font-mono text-xs text-neutral-400 tabular-nums",
+        "flex flex-wrap items-center justify-between gap-2 py-2 text-xs text-ink-subtle tabular-nums",
       ),
     ],
     [
       html.div([attribute.class("flex flex-wrap items-baseline gap-x-3")], [
-        html.span([attribute.class("text-neutral-900")], [
+        html.code([attribute.class("font-mono text-ink")], [
           html.text(s.secret_prefix <> "…"),
         ]),
         label_el,
-        html.span([attribute.title(s.public_id)], [
+        html.span([attribute.class("font-mono"), attribute.title(s.public_id)], [
           html.text("#" <> short_id(s.public_id)),
         ]),
         html.span([], [
@@ -780,20 +528,8 @@ fn secret_row(
           ),
         ],
         [
-          html.input([
-            attribute.type_("hidden"),
-            attribute.name(csrf.form_field_name),
-            attribute.value(csrf_token),
-          ]),
-          html.button(
-            [
-              attribute.type_("submit"),
-              attribute.class(
-                "cursor-pointer font-sans text-xs text-neutral-400 underline-offset-2 hover:text-red-600 hover:underline",
-              ),
-            ],
-            [html.text("Revoke")],
-          ),
+          ui.csrf_input(csrf_token),
+          ui.button_danger_quiet([attribute.type_("submit")], "Revoke"),
         ],
       ),
     ],
@@ -808,32 +544,21 @@ fn add_secret_form(
     [
       attribute.method("post"),
       attribute.action("/settings/clients/" <> client_id <> "/secrets"),
-      attribute.class("flex items-center gap-1.5"),
+      attribute.class("flex items-center gap-2"),
     ],
     [
-      html.input([
-        attribute.type_("hidden"),
-        attribute.name(csrf.form_field_name),
-        attribute.value(csrf_token),
-      ]),
+      ui.csrf_input(csrf_token),
       html.input([
         attribute.type_("text"),
         attribute.name("label"),
         attribute.maxlength(100),
         attribute.placeholder("Secret label"),
+        attribute.attribute("aria-label", "Secret label"),
         attribute.class(
-          "w-28 border border-neutral-300 bg-white px-2 py-0.5 text-xs text-neutral-950 placeholder:text-neutral-400 focus:border-neutral-950 focus:outline-none",
+          "w-36 border border-line-strong bg-surface px-2.5 py-1.5 text-sm text-ink placeholder:text-ink-subtle focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20",
         ),
       ]),
-      html.button(
-        [
-          attribute.type_("submit"),
-          attribute.class(
-            "cursor-pointer border border-neutral-300 bg-white px-2.5 py-0.5 text-xs font-medium text-neutral-700 hover:border-neutral-950 hover:text-neutral-950",
-          ),
-        ],
-        [html.text("Add secret")],
-      ),
+      ui.button_secondary([attribute.type_("submit")], "Add secret"),
     ],
   )
 }

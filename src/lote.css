@@ -1,2 +1,40 @@
 @import "tailwindcss";
 @source "./lote/**/*.gleam";
+
+/*
+ * Design tokens. Views use these semantic names (bg-accent, text-ink-muted,
+ * border-line, ...) instead of raw palette colors, so the theme can be
+ * changed here in one place.
+ *
+ * `inline` makes the utilities resolve to the palette values directly, so
+ * the referenced palette variables need not be emitted on their own.
+ */
+@theme inline {
+  /* Accent: interactive elements, current navigation item, focus rings. */
+  --color-accent: var(--color-indigo-600);
+  --color-accent-hover: var(--color-indigo-700);
+  --color-accent-soft: var(--color-indigo-50);
+  --color-accent-line: var(--color-indigo-200);
+  --color-accent-ink: var(--color-indigo-700);
+
+  /* Neutral surfaces and text. */
+  --color-canvas: var(--color-neutral-50);
+  --color-surface: var(--color-white);
+  --color-surface-muted: var(--color-neutral-50);
+  --color-line: var(--color-neutral-200);
+  --color-line-strong: var(--color-neutral-300);
+  --color-ink: var(--color-neutral-900);
+  --color-ink-muted: var(--color-neutral-600);
+  --color-ink-subtle: var(--color-neutral-500);
+
+  /* Status. */
+  --color-danger: var(--color-red-600);
+  --color-danger-soft: var(--color-red-50);
+  --color-danger-line: var(--color-red-200);
+  --color-success-soft: var(--color-emerald-50);
+  --color-success-line: var(--color-emerald-200);
+  --color-success-ink: var(--color-emerald-800);
+  --color-warn-soft: var(--color-amber-50);
+  --color-warn-line: var(--color-amber-300);
+  --color-warn-ink: var(--color-amber-900);
+}
