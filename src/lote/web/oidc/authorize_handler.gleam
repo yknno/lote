@@ -794,7 +794,7 @@ fn with_security_headers(resp: wisp.Response) -> wisp.Response {
     resp
     |> response.set_header("cache-control", "no-store")
     |> response.set_header("x-frame-options", "DENY")
-    |> response.set_header("referrer-policy", "no-referrer")
+    |> response.set_header("referrer-policy", "same-origin")
 
   case should_set_authorize_csp(base) {
     True -> response.set_header(base, "content-security-policy", authorize_csp)
