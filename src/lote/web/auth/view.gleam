@@ -1,6 +1,7 @@
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import lote/auth.{type Method, Password}
+import lote/web/auth/return_to.{type ReturnTo}
 import lote/web/csrf
 import lustre/attribute
 import lustre/element
@@ -28,7 +29,7 @@ pub fn login_page_with_return_to(
   methods: List(Method),
   error: Option(String),
   csrf_token: String,
-  return_to: Option(String),
+  return_to: Option(ReturnTo),
   status: Int,
 ) -> wisp.Response {
   login_page_with_login_id(methods, error, csrf_token, return_to, None, status)
@@ -41,7 +42,7 @@ pub fn login_page_with_login_id(
   methods: List(Method),
   error: Option(String),
   csrf_token: String,
-  return_to: Option(String),
+  return_to: Option(ReturnTo),
   login_id: Option(String),
   status: Int,
 ) -> wisp.Response {
@@ -127,15 +128,15 @@ pub fn login_page_with_login_id(
 fn method_section(
   method: Method,
   csrf_token: String,
-  return_to: Option(String),
+  destination: Option(ReturnTo),
   login_id: Option(String),
 ) -> element.Element(Nil) {
-  let return_to_input = case return_to {
-    Some(path) ->
+  let return_to_input = case destination {
+    Some(target) ->
       html.input([
         attribute.type_("hidden"),
         attribute.name("return_to"),
-        attribute.value(path),
+        attribute.value(return_to.to_string(target)),
       ])
     None -> element.none()
   }
