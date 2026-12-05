@@ -10,6 +10,7 @@ import lote/db/post_repo
 import lote/oidc.{type Oidc}
 import lote/oidc/jwt
 import lote/realtime/pubsub.{type PubSub}
+import lote/web/api/me_handler
 import lote/web/api/posts_handler
 import lote/web/auth/handler as auth_handler
 import lote/web/components/timeline
@@ -160,6 +161,8 @@ pub fn handle_request_with_oidc(
       oidc_handler.handle_request(req, rest, oidc_ctx, client_ip)
     _, ["mcp", ..rest] ->
       mcp_handler.handle_request(req, rest, oidc_ctx, post_pubsub)
+    _, ["api", "v1", "me", ..rest] ->
+      me_handler.handle_request(req, rest, oidc_ctx)
     _, ["api", "v1", "posts", ..rest] ->
       posts_handler.handle_request(req, rest, oidc_ctx, post_pubsub)
     _, ["api", ..] -> posts_handler.json_error(404, "not_found")
