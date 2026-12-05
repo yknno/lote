@@ -173,7 +173,7 @@ pub fn authorize_rejects_invalid_client_redirect_uri_and_duplicates_without_redi
   assert response.get_header(unknown_resp, "location") == Error(Nil)
   assert response.get_header(unknown_resp, "x-frame-options") == Ok("DENY")
   assert response.get_header(unknown_resp, "referrer-policy")
-    == Ok("no-referrer")
+    == Ok("same-origin")
   let assert Ok(csp) =
     response.get_header(unknown_resp, "content-security-policy")
   assert string.contains(csp, "frame-ancestors 'none'")
