@@ -978,7 +978,9 @@ fn authenticate_access_token_internal(
             c.client_id,
             c.kind AS client_kind,
             c.visibility AS client_visibility,
+            c.application_type AS client_application_type,
             c.name AS client_name,
+            c.redirect_uris AS client_redirect_uris,
             u.id AS user_id,
             u.name AS user_name,
             u.public_id AS user_public_id
@@ -1020,7 +1022,9 @@ fn authenticate_access_token_internal(
           client_id,
           client_kind,
           client_visibility,
+          client_application_type,
           client_name,
+          client_redirect_uris,
           grant_public_id,
           scopes,
           audience,
@@ -1043,6 +1047,14 @@ fn authenticate_access_token_internal(
         }
       }
 
+      let app_type_decoder = {
+        use raw <- decode.then(decode.string)
+        case client.application_type_from_string(raw) {
+          Ok(at) -> decode.success(at)
+          Error(_) -> decode.failure(client.Web, "ApplicationType")
+        }
+      }
+
       let decoder = {
         use uid <- decode.field(0, decode.int)
         use uname <- decode.field(1, decode.string)
@@ -1050,11 +1062,13 @@ fn authenticate_access_token_internal(
         use client_id <- decode.field(3, decode.string)
         use client_kind <- decode.field(4, kind_decoder)
         use client_visibility <- decode.field(5, visibility_decoder)
-        use client_name <- decode.field(6, decode.string)
-        use grant_public_id <- decode.field(7, uuid.decoder())
-        use scopes <- decode.field(8, scopes_decoder())
-        use audience <- decode.field(9, decode.string)
-        use stored_hash <- decode.field(10, decode.bit_array)
+        use client_application_type <- decode.field(6, app_type_decoder)
+        use client_name <- decode.field(7, decode.string)
+        use client_redirect_uris <- decode.field(8, decode.list(decode.string))
+        use grant_public_id <- decode.field(9, uuid.decoder())
+        use scopes <- decode.field(10, scopes_decoder())
+        use audience <- decode.field(11, decode.string)
+        use stored_hash <- decode.field(12, decode.bit_array)
         decode.success(#(
           Principal(
             user: AuthUser(id: uid, name: uname),
@@ -1062,7 +1076,9 @@ fn authenticate_access_token_internal(
             client_id:,
             client_kind:,
             client_visibility:,
+            client_application_type:,
             client_name:,
+            client_redirect_uris:,
             grant_public_id:,
             scopes:,
             audience:,
@@ -1212,7 +1228,9 @@ pub fn introspect_raw_token(
           client_id:,
           client_kind: client.kind,
           client_visibility: client.visibility,
+          client_application_type: client.application_type,
           client_name: client.name,
+          client_redirect_uris: client.redirect_uris,
           grant_public_id:,
           scopes:,
           audience:,

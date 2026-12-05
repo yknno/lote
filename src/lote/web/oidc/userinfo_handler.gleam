@@ -8,6 +8,7 @@ import gleam/string
 import gleam/uri
 import lote/oidc.{type Oidc}
 import lote/oidc/scope
+import lote/web/cors
 import lote/web/oidc/bearer
 import lote/web/oidc/discovery_handler
 import wisp
@@ -17,9 +18,23 @@ const max_form_bytes = 16_384
 pub fn handle_request(req: wisp.Request, oidc_ctx: Oidc) -> wisp.Response {
   let is_head = request.get_header(req, "x-original-method") == Ok("HEAD")
   let resp = case req.method, is_head {
-    _, True -> wisp.method_not_allowed([http.Get, http.Post])
+    _, True -> wisp.method_not_allowed([http.Get, http.Post, http.Options])
+    http.Options, False ->
+      case
+        cors.preflight_response(
+          cors.inspect_origin(req),
+          "GET, POST, OPTIONS",
+          "authorization, content-type",
+        )
+      {
+        Ok(preflight) -> preflight
+        Error(Nil) ->
+          json.object([#("error", json.string("invalid_origin"))])
+          |> json.to_string
+          |> wisp.json_response(403)
+      }
     http.Get, False | http.Post, False -> handle_userinfo(req, oidc_ctx)
-    _, False -> wisp.method_not_allowed([http.Get, http.Post])
+    _, False -> wisp.method_not_allowed([http.Get, http.Post, http.Options])
   }
 
   with_no_store_headers(resp)

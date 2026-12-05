@@ -362,7 +362,7 @@ pub fn sign_in_with_lote_id_token_userinfo_refresh_and_downscope_flow_test() {
   assert verified1.name == Some("OidcAlice")
   assert verified1.at_hash == Some(jwt.compute_at_hash(at1))
 
-  // GET and cross-origin POST /oidc/userinfo both succeed and match id_token `sub` + `name`!
+  // GET and POST /oidc/userinfo succeed server-to-server; cross-origin ConfidentialApp is rejected (403)!
   let uinfo_get =
     simulate.request(http.Get, "/oidc/userinfo")
     |> request.set_header("authorization", "Bearer " <> at1)
@@ -371,10 +371,17 @@ pub fn sign_in_with_lote_id_token_userinfo_refresh_and_downscope_flow_test() {
   assert response.get_header(uinfo_get, "cache-control") == Ok("no-store")
   assert parse_userinfo(uinfo_get) == #(verified1.sub, Some("OidcAlice"))
 
-  let uinfo_post =
+  let uinfo_post_cross =
     simulate.browser_request(http.Post, "/oidc/userinfo")
     |> request.set_header("origin", "https://spa-rp.example")
     |> request.set_header("authorization", "Bearer " <> at1)
+    |> dispatch
+  assert uinfo_post_cross.status == 403
+
+  let uinfo_post =
+    simulate.request(http.Post, "/oidc/userinfo")
+    |> request.set_header("authorization", "Bearer " <> at1)
+    |> request.set_header("content-type", "application/x-www-form-urlencoded")
     |> dispatch
   assert uinfo_post.status == 200
   assert parse_userinfo(uinfo_post) == #(verified1.sub, Some("OidcAlice"))
@@ -708,11 +715,18 @@ pub fn oidc_audit_regressions_discovery_subpath_authorize_params_and_userinfo_fa
   assert tok_resp.status == 200
   let #(at, _, _) = parse_token_bundle(tok_resp)
 
-  // Valid cross-origin POST /idp/oidc/userinfo succeeds (200)
-  let valid_post_uinfo =
+  // Server-to-server POST /idp/oidc/userinfo succeeds (200); cross-origin ConfidentialApp is rejected (403)
+  let cross_post_uinfo =
     simulate.request(http.Post, "/idp/oidc/userinfo")
     |> request.set_header("origin", "https://spa-rp.example")
     |> request.set_header("authorization", "Bearer " <> at)
+    |> dispatch
+  assert cross_post_uinfo.status == 403
+
+  let valid_post_uinfo =
+    simulate.request(http.Post, "/idp/oidc/userinfo")
+    |> request.set_header("authorization", "Bearer " <> at)
+    |> request.set_header("content-type", "application/x-www-form-urlencoded")
     |> dispatch
   assert valid_post_uinfo.status == 200
 
