@@ -6,6 +6,7 @@ import lote/auth/user.{type AuthUser}
 import lote/oidc/client.{type Client, type SecretInfo}
 import lote/oidc/scope
 import lote/web/csrf
+import lote/web/settings/posts_view
 import lote/web/time as web_time
 import lustre/attribute
 import lustre/element
@@ -129,6 +130,15 @@ pub fn index_page(
                       ),
                     ],
                     [html.text("Timeline")],
+                  ),
+                  html.a(
+                    [
+                      attribute.href("/settings/posts"),
+                      attribute.class(
+                        "text-neutral-500 underline-offset-2 hover:text-neutral-950 hover:underline",
+                      ),
+                    ],
+                    [html.text("My posts")],
                   ),
                   html.a(
                     [
@@ -661,28 +671,39 @@ fn client_row(
         ),
         ..badges
       ]),
-      html.form(
-        [
-          attribute.method("post"),
-          attribute.action("/settings/clients/" <> c.client_id <> "/delete"),
-        ],
-        [
-          html.input([
-            attribute.type_("hidden"),
-            attribute.name(csrf.form_field_name),
-            attribute.value(csrf_token),
-          ]),
-          html.button(
-            [
-              attribute.type_("submit"),
-              attribute.class(
-                "cursor-pointer text-xs text-neutral-400 underline-offset-2 hover:text-red-600 hover:underline",
-              ),
-            ],
-            [html.text("Delete")],
-          ),
-        ],
-      ),
+      html.div([attribute.class("flex shrink-0 items-center gap-3")], [
+        html.a(
+          [
+            attribute.href(posts_view.client_posts_path(c.client_id)),
+            attribute.class(
+              "text-xs text-neutral-500 underline-offset-2 hover:text-neutral-950 hover:underline",
+            ),
+          ],
+          [html.text("Posts")],
+        ),
+        html.form(
+          [
+            attribute.method("post"),
+            attribute.action("/settings/clients/" <> c.client_id <> "/delete"),
+          ],
+          [
+            html.input([
+              attribute.type_("hidden"),
+              attribute.name(csrf.form_field_name),
+              attribute.value(csrf_token),
+            ]),
+            html.button(
+              [
+                attribute.type_("submit"),
+                attribute.class(
+                  "cursor-pointer text-xs text-neutral-400 underline-offset-2 hover:text-red-600 hover:underline",
+                ),
+              ],
+              [html.text("Delete")],
+            ),
+          ],
+        ),
+      ]),
     ]),
     html.div(
       [
